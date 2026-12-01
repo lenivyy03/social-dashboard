@@ -24,11 +24,12 @@ for(const file of ['assets/js/state.js','assets/js/utils.js','assets/js/meta-api
     savePageDataCache=async()=>{};
     recordSnapshot=()=>{};
     autoLinkSameDay=()=>{};
+    const recentPostDate=new Date().toISOString();
     api=async path=>{
       __starts.push({path,time:Date.now()});
       await new Promise(resolve=>setTimeout(resolve,35));
-      if(path.includes('/posts?')) return {data:[{id:'fb',created_time:'2026-07-10T18:00:00Z',message:'FB',likes:{summary:{total_count:2}},comments:{summary:{total_count:1}},shares:{count:1}}],paging:{}};
-      if(path.includes('/media?')) return {data:[{id:'ig',timestamp:'2026-07-11T18:00:00Z',caption:'IG',media_type:'IMAGE',like_count:3,comments_count:1}],paging:{}};
+      if(path.includes('/posts?')) return {data:[{id:'fb',created_time:recentPostDate,message:'FB',likes:{summary:{total_count:2}},comments:{summary:{total_count:1}},shares:{count:1}}],paging:{}};
+      if(path.includes('/media?')) return {data:[{id:'ig',timestamp:recentPostDate,caption:'IG',media_type:'IMAGE',like_count:3,comments_count:1}],paging:{}};
       if(path.startsWith('/ig-1?')) return {followers_count:200};
       return {fan_count:100};
     };

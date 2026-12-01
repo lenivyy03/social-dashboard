@@ -14,24 +14,33 @@ function shouldContinueRecentPaging(posts,now=new Date()){
   return posts.every(p=>new Date(p.created_time).getTime()>=cutoff);
 }
 
-function olderMonthRange(loadedMonths=4,now=new Date()){
-  const count=Math.max(4,Number(loadedMonths)||4);
-  const start=new Date(now.getFullYear(),now.getMonth()-count,1,0,0,0,0);
-  const end=new Date(start.getFullYear(),start.getMonth()+1,1,0,0,0,0);
-  return {start,end,key:`${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}`};
+function olderPeriodRange(loadedMonths=4,monthsToLoad=1,now=new Date()){
+  const loaded=Math.max(4,Number(loadedMonths)||4),months=Math.max(1,Number(monthsToLoad)||1);
+  const start=new Date(now.getFullYear(),now.getMonth()-loaded-months+1,1,0,0,0,0);
+  const end=new Date(now.getFullYear(),now.getMonth()-loaded+1,1,0,0,0,0);
+  return {start,end,months,key:`${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}`};
 }
+function olderMonthRange(loadedMonths=4,now=new Date()){return olderPeriodRange(loadedMonths,1,now);}
 
-async function fetchPeriodPages(path,t){
-  const items=[];
+async function fetchPeriodPages(path,t,maxPages=20){
+  const items=[],seen=new Set();
   let response=await api(path,t),pagesLoaded=0;
-  while(response&&pagesLoaded<20){
+  while(response&&pagesLoaded<maxPages){
     items.push(...(response.data||[]));
     pagesLoaded++;
     const next=response.paging?.next;
-    if(!next) break;
+    if(!next||seen.has(next)) break;
+    seen.add(next);
     response=await apiUrl(next);
   }
   return items;
+}
+
+function loadedHistoryMonthSpan(posts,now=new Date()){
+  if(!posts.length)return 4;
+  const oldest=posts.reduce((min,post)=>{const date=new Date(post.created_time);return !min||date<min?date:min;},null);
+  if(!oldest||Number.isNaN(oldest.getTime()))return 4;
+  return Math.max(4,(now.getFullYear()-oldest.getFullYear())*12+now.getMonth()-oldest.getMonth()+1);
 }
 
 function followerHistoryWindows(year,now=new Date()){
@@ -140,7 +149,7 @@ async function loadPageData(pageId,onProgress){
   const igPosts=filterRecentPosts(igRaw);
   const posts=prepareLoadedPosts(filterRecentPosts([...fbPosts,...igPosts]));
   const fans=pi.fan_count||pi.followers_count||0,igFans=ii.followers_count||0;
-  cache[pageId]={posts,fans,igFans,hasIG:!!igId,debug,followerHistory:{fb:[],ig:{rows:[],windowDays:30,year:followerYear},year:followerYear,loaded:false},paging:{fb:shouldContinueRecentPaging(fbRaw)?(pr.paging?.next||null):null,ig:shouldContinueRecentPaging(igRaw)?(mr.paging?.next||null):null},loadedMonths:4,loadingMore:false,metricsLoading:true,fromCache:false};
+  cache[pageId]={posts,fans,igFans,hasIG:!!igId,debug,followerHistory:{fb:[],ig:{rows:[],windowDays:30,year:followerYear},year:followerYear,loaded:false},paging:{fb:shouldContinueRecentPaging(fbRaw)?(pr.paging?.next||null):null,ig:shouldContinueRecentPaging(igRaw)?(mr.paging?.next||null):null},loadedMonths:4,allHistoryLoaded:false,loadingMore:false,metricsLoading:true,fromCache:false};
   onProgress?.('base');
 
   // Las métricas de ambas redes se completan en paralelo mientras la interfaz ya es visible.
@@ -258,31 +267,34 @@ async function enrichIGPosts(igPosts,t,pageId='global'){
   return {igPhoto:igMetricsPhoto,igVideo:igMetricsVideo};
 }
 
-// Agrega un mes calendario anterior completo. La carga inicial sigue siendo de cuatro
-// meses; cada clic amplía la ventana exactamente un mes, sin depender del cursor inicial.
-async function loadMorePosts(pageId){
+// Amplía la ventana histórica por el rango elegido. "all" recorre toda la paginación
+// disponible en Meta; las publicaciones ya cargadas se deduplican por ID.
+async function loadMorePosts(pageId,rangeChoice='1'){
   const data=cache[pageId];
   if(!data||data.loadingMore) return;
   const t=window._pt[pageId]||TOKEN;
   const page=pages.find(p=>p.id===pageId);
   const igId=page?.instagram_business_account?.id||null;
-  const range=olderMonthRange(loadedMonthCount(data));
-  const since=Math.floor(range.start.getTime()/1000),until=Math.floor(range.end.getTime()/1000);
+  const loadAll=String(rangeChoice)==='all',months=loadAll?null:Math.max(1,Number(rangeChoice)||1);
+  const range=loadAll?null:olderPeriodRange(loadedMonthCount(data),months);
+  const periodParams=loadAll?'':`&since=${Math.floor(range.start.getTime()/1000)}&until=${Math.floor(range.end.getTime()/1000)}`;
+  const maxPages=loadAll?Infinity:20;
+  data.loadingMoreSelection=loadAll?'all':String(months);
   data.loadingMore=true; renderView();
   try{
     const fbTask=(async()=>{
-      const fbRaw=await fetchPeriodPages(`/${pageId}/posts?fields=id,message,created_time,full_picture,status_type,attachments{media_type,type},likes.summary(true),comments.summary(true),shares&since=${since}&until=${until}&limit=50`,t);
+      const fbRaw=await fetchPeriodPages(`/${pageId}/posts?fields=id,message,created_time,full_picture,status_type,attachments{media_type,type},likes.summary(true),comments.summary(true),shares${periodParams}&limit=50`,t,maxPages);
       const newFb=fbRaw;
       newFb.forEach(p=>{ p._plat='FB'; p._fmt=getFormat(p); });
       const fbDebug=await enrichFBPosts(newFb,t,pageId);
       return {posts:newFb,debug:fbDebug};
     })();
     const igTask=igId?(async()=>{
-      const igRaw=(await fetchPeriodPages(`/${igId}/media?fields=id,caption,media_type,media_url,thumbnail_url,timestamp,like_count,comments_count&since=${since}&until=${until}&limit=50`,t)).map(igMediaToPost);
+      const igRaw=(await fetchPeriodPages(`/${igId}/media?fields=id,caption,media_type,media_url,thumbnail_url,timestamp,like_count,comments_count${periodParams}&limit=50`,t,maxPages)).map(igMediaToPost);
       const newIg=igRaw;
       const igDebug=await enrichIGPosts(newIg,t,pageId);
       return {posts:newIg,debug:igDebug};
-    })().catch(e=>{console.warn('No se cargó el mes anterior de Instagram:',e.message);return {posts:[],debug:{igPhoto:[],igVideo:[]}};}):Promise.resolve({posts:[],debug:{igPhoto:[],igVideo:[]}});
+    })().catch(e=>{if(loadAll)throw e;console.warn('No se cargó el periodo anterior de Instagram:',e.message);return {posts:[],debug:{igPhoto:[],igVideo:[]}};}):Promise.resolve({posts:[],debug:{igPhoto:[],igVideo:[]}});
     const [fbResult,igResult]=await Promise.all([fbTask,igTask]);
     const newFb=fbResult.posts,newIg=igResult.posts;
     data.debug.fb=[...new Set([...data.debug.fb,...fbResult.debug.fb])];
@@ -292,12 +304,14 @@ async function loadMorePosts(pageId){
     const byId=new Map(data.posts.map(p=>[p.id,p]));
     prepareLoadedPosts([...newFb,...newIg]).forEach(p=>byId.set(p.id,p));
     data.posts=prepareLoadedPosts([...byId.values()]);
-    data.loadedMonths=loadedMonthCount(data)+1;
+    data.loadedMonths=loadAll?loadedHistoryMonthSpan(data.posts):loadedMonthCount(data)+months;
+    if(loadAll){data.allHistoryLoaded=true;data.paging={fb:null,ig:null};}
     autoLinkSameDay(data.posts.filter(p=>p._plat==='FB'),data.posts.filter(p=>p._plat==='IG'));
     recordSnapshot(pageId,data.fans,data.hasIG&&data.igFans>0?data.igFans:undefined,data.posts);
     savePageDataCache(pageId,data).catch(e=>console.warn('No se guardó la caché:',e.message));
-  }catch(e){ alert('No se pudo cargar el mes anterior: '+e.message); }
+  }catch(e){ alert('No se pudo cargar el periodo histórico: '+e.message); }
   data.loadingMore=false;
+  delete data.loadingMoreSelection;
   renderView();
 }
 

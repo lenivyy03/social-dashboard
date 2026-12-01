@@ -9,7 +9,6 @@ const IG_COMMON_METRICS=['reach','saved','shares','total_interactions','views','
 const IG_VIDEO_EXTRA_METRICS=['plays','video_views','ig_reels_video_view_total_time','ig_reels_avg_watch_time','clips_replays_count','reels_skip_rate'];
 let TOKEN='', pages=[], currentPage=null, currentView='resumen', platFilter='todos';
 let cache={};                    // {pageId: {posts, fans, platform}}
-let sortState={col:'eng',dir:'desc'};
 let compareFilter='todos';       // todos | organico | pagado
 let combineMode=false;           // muestra piezas vinculadas manualmente (FB+IG confirmadas) combinadas en una fila
 let monthFilter=null;            // null=todos los posts cacheados; 'YYYY-MM' para un solo mes

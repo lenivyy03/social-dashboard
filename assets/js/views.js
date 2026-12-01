@@ -159,6 +159,14 @@ function drawGrowth(pageId){
 }
 
 // ════════ VIEW: COMPARAR ════════
+function comparisonYearsDiffer(a,b){return !!(a&&b&&String(a).slice(0,4)!==String(b).slice(0,4));}
+function comparisonMonthLabel(key,emphasizeYear=false){
+  if(!key)return '';
+  const label=monthLabel(key);if(!emphasizeYear)return label;
+  const year=String(key).slice(0,4);
+  return `${label.slice(0,-year.length)}<strong style="color:var(--accent)">${year}</strong>`;
+}
+
 function viewComparar(data){
   let scoped=data.posts;
   if(platFilter==='fb') scoped=scoped.filter(p=>p._plat==='FB');
@@ -175,6 +183,8 @@ function viewComparar(data){
   const chartPosts=compareMonthB?allFiltered.filter(p=>selected.has(monthKey(p._dt))):allFiltered;
   let posts=chartPosts;
   const periodLabel=loadedPeriodLabel(data).toLowerCase();
+  const differentYears=comparisonYearsDiffer(compareMonthA,compareMonthB);
+  const monthALabel=comparisonMonthLabel(compareMonthA,differentYears),monthBLabel=comparisonMonthLabel(compareMonthB,differentYears);
   const periodPanel=compareMonthB?monthComparisonPanel(chartPosts,compareMonthA,compareMonthB):`<div class="insight compare-all-note"><span class="ico">📚</span>Mostrando juntas <strong>todas las publicaciones de los ${periodLabel}</strong>. Elige un segundo mes para activar la comparación VS.</div>`;
   const nSugg=suggestPairs(data).length;
   if(combineMode) posts=combinePairs(posts);
@@ -212,33 +222,33 @@ function viewComparar(data){
     ${combineInsight}
     <div class="card-box">
       <div class="card-hdr">
-        <div class="card-title">${compareMonthB?`${monthLabel(compareMonthA)} VS ${monthLabel(compareMonthB)}`:`Todas las publicaciones · ${periodLabel}`}</div>
+        <div class="card-title">${compareMonthB?`${monthALabel} VS ${monthBLabel}`:`Todas las publicaciones · ${periodLabel}`}</div>
         <div class="controls">
           <button class="ctrl-btn ${compareFilter==='todos'?'active':''}" onclick="setFilter('todos')">Todos</button>
           <button class="ctrl-btn ${compareFilter==='organico'?'active':''}" onclick="setFilter('organico')">🟢 Orgánico</button>
           <button class="ctrl-btn ${compareFilter==='pagado'?'active':''}" onclick="setFilter('pagado')">💰 Pagado</button>
           <button class="ctrl-btn ${combineMode?'active':''}" onclick="toggleCombine()">🔗 Ver piezas vinculadas</button>
           <button class="btn-report" onclick="openLinkModal()">🔗 Vincular piezas${nSugg?` (${nSugg})`:''}</button>
-          <button class="btn-export" onclick="exportXLSX('${currentPage.id}')" title="Incluye las publicaciones de todos los meses cargados">📥 Excel · ${loadedMonthCount(data)} meses</button>
+          <button class="btn-export" onclick="exportXLSX('${currentPage.id}')" title="Incluye las publicaciones de todos los meses cargados">📥 Excel · ${data.allHistoryLoaded?'historial completo':loadedMonthCount(data)+' meses'}</button>
         </div>
       </div>
       <div class="chart-axis-guide"><span><strong>Eje X:</strong> ${chartOrderHelp}</span><span><strong>Eje Y:</strong> ${metric.label} · ${metric.help}</span></div>
       ${compareMonthB?`<div class="compare-chart-grid">
-        <div class="compare-chart-panel"><div class="compare-chart-title">${monthLabel(compareMonthA)} <span>${chartPosts.filter(p=>monthKey(p._dt)===compareMonthA).length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsA"></canvas></div>
-        <div class="compare-chart-panel"><div class="compare-chart-title">${monthLabel(compareMonthB)} <span>${chartPosts.filter(p=>monthKey(p._dt)===compareMonthB).length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsB"></canvas></div>
+        <div class="compare-chart-panel"><div class="compare-chart-title">${monthALabel} <span>${chartPosts.filter(p=>monthKey(p._dt)===compareMonthA).length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsA"></canvas></div>
+        <div class="compare-chart-panel"><div class="compare-chart-title">${monthBLabel} <span>${chartPosts.filter(p=>monthKey(p._dt)===compareMonthB).length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsB"></canvas></div>
       </div>`:'<canvas id="cBars"></canvas>'}
     </div>
     ${compareMonthB?`<div class="compare-table-grid">
       <div class="card-box compare-table-card">
-        <div class="card-hdr"><div class="card-title">Publicaciones · ${monthLabel(compareMonthA)}</div><span class="mini-table-count">${monthATablePosts.length} posts</span></div>
+        <div class="card-hdr"><div class="card-title">Publicaciones · ${monthALabel}</div><span class="mini-table-count">${monthATablePosts.length} posts</span></div>
         <div class="tbl-wrap mini-compare-table" id="tblWrapA"></div>
       </div>
       <div class="card-box compare-table-card">
-        <div class="card-hdr"><div class="card-title">Publicaciones · ${monthLabel(compareMonthB)}</div><span class="mini-table-count">${monthBTablePosts.length} posts</span></div>
+        <div class="card-hdr"><div class="card-title">Publicaciones · ${monthBLabel}</div><span class="mini-table-count">${monthBTablePosts.length} posts</span></div>
         <div class="tbl-wrap mini-compare-table" id="tblWrapB"></div>
       </div>
     </div>`:`<div class="card-box">
-      <div class="card-hdr"><div class="card-title">Tabla Comparativa — clic en encabezado para ordenar</div></div>
+      <div class="card-hdr"><div class="card-title">Tabla comparativa · sigue los controles superiores</div></div>
       <div class="tbl-wrap" id="tblWrap"></div>
     </div>`}`;
   if(compareMonthB){
@@ -251,7 +261,7 @@ function viewComparar(data){
     renderMonthCompareTable(monthBTablePosts,'tblWrapB',metric);
   }else{
     drawBars(chartPosts,'cBars',metric.key,null,compareChartOrder);
-    renderTable(posts);
+    renderTable(posts,metric);
   }
 }
 function toggleCombine(){ combineMode=!combineMode; renderView(); }
@@ -272,18 +282,19 @@ function monthComparisonPanel(posts,a,b){
     const sum=k=>rows.reduce((total,p)=>total+(p[k]||0),0);
     return {posts:rows.length,eng:Math.round(avg(rows.map(p=>p._eng))),reach:sum('_reach'),views:sum('_vviews')};
   };
-  const left=summarize(a),right=summarize(b);
+  const left=summarize(a),right=summarize(b),differentYears=comparisonYearsDiffer(a,b);
+  const leftLabel=comparisonMonthLabel(a,differentYears),rightLabel=comparisonMonthLabel(b,differentYears);
   const delta=(current,base)=>base?Math.round((current-base)/base*100):null;
   const cell=(label,key)=>{
     const d=delta(left[key],right[key]);
     return `<div class="month-compare-card">
       <div class="month-compare-label">${label}</div>
       <div class="month-compare-values"><strong>${fmt(left[key])}</strong><span>${fmt(right[key])}</span></div>
-      <div class="month-delta ${d===null?'neutral':d>=0?'positive':'negative'}">${d===null?'Sin base':`${d>=0?'+':''}${d}%`} <small>${monthLabel(a)} vs ${monthLabel(b)}</small></div>
+      <div class="month-delta ${d===null?'neutral':d>=0?'positive':'negative'}">${d===null?'Sin base':`${d>=0?'+':''}${d}%`} <small>${leftLabel} vs ${rightLabel}</small></div>
     </div>`;
   };
   return `<div class="month-compare-summary">
-    <div class="month-compare-head"><strong>${monthLabel(a)}</strong><span>comparado con</span><strong>${monthLabel(b)}</strong></div>
+    <div class="month-compare-head"><strong>${leftLabel}</strong><span>comparado con</span><strong>${rightLabel}</strong></div>
     <div class="month-compare-grid">${cell('Publicaciones','posts')}${cell('Eng. promedio','eng')}${cell('Alcance total','reach')}${cell('Views totales','views')}</div>
   </div>`;
 }
@@ -412,9 +423,9 @@ function getFiltered(posts){
 }
 function setFilter(f){ compareFilter=f; renderView(); }
 
-function renderTable(posts){
-  const sorted=sortPosts(posts);
-  const arrow=c=>sortState.col===c?`<span class="arrow">${sortState.dir==='desc'?'▼':'▲'}</span>`:'';
+function renderTable(posts,metric=COMPARE_CHART_METRICS.eng){
+  const sorted=orderComparePosts(posts,metric.key,compareChartOrder);
+  const header=(key,label)=>`<th style="cursor:default;color:${metric.key===key?'var(--accent)':'#fff'}">${label}</th>`;
   const platIcon=p=>{ if(p._plat==='FB') return '📘'; if(p._plat==='IG') return '📸'; return '📘📸'; };
   const rows=sorted.map(p=>{
     const isMerged=p._fmt.includes('/');
@@ -435,17 +446,17 @@ function renderTable(posts){
   }).join('');
   document.getElementById('tblWrap').innerHTML=`<table>
     <thead><tr>
-      <th></th>
-      <th onclick="sortBy('plat')">Red${arrow('plat')}</th>
-      <th onclick="sortBy('date')">Fecha${arrow('date')}</th>
-      <th onclick="sortBy('fmt')">Formato${arrow('fmt')}</th>
-      <th>Texto</th>
-      <th onclick="sortBy('likes')">❤️${arrow('likes')}</th>
-      <th onclick="sortBy('comments')">💬${arrow('comments')}</th>
-      <th onclick="sortBy('shares')">🔁${arrow('shares')}</th>
-      <th onclick="sortBy('eng')">Total${arrow('eng')}</th>
-      <th onclick="sortBy('reach')">Alcance${arrow('reach')}</th>
-      <th onclick="sortBy('vviews')">▶ Views${arrow('vviews')}</th>
+      <th style="cursor:default;color:#fff"></th>
+      <th style="cursor:default;color:#fff">Red</th>
+      <th style="cursor:default;color:#fff">Fecha</th>
+      <th style="cursor:default;color:#fff">Formato</th>
+      <th style="cursor:default;color:#fff">Texto</th>
+      ${header('_likes','❤️')}
+      ${header('_comments','💬')}
+      ${header('_shares','🔁')}
+      ${header('_eng','Total')}
+      ${header('_reach','Alcance')}
+      ${header('_vviews','▶ Views')}
     </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -463,29 +474,11 @@ function renderMonthCompareTable(posts,targetId,metric){
     </tr>`;
   }).join('');
   document.getElementById(targetId).innerHTML=`<table>
-    <thead><tr><th>Fecha</th><th>Red</th><th>Contenido</th><th>${metric.label}</th></tr></thead>
+    <thead><tr><th style="cursor:default;color:#fff">Fecha</th><th style="cursor:default;color:#fff">Red</th><th style="cursor:default;color:#fff">Contenido</th><th style="cursor:default;color:var(--accent)">${metric.label}</th></tr></thead>
     <tbody>${rows||'<tr><td colspan="4" class="mini-empty">Sin publicaciones</td></tr>'}</tbody>
   </table>`;
 }
 
-function sortBy(col){
-  if(sortState.col===col) sortState.dir=sortState.dir==='desc'?'asc':'desc';
-  else { sortState.col=col; sortState.dir='desc'; }
-  const chartMetric={likes:'likes',comments:'comments',shares:'shares',eng:'eng',reach:'reach',vviews:'views'}[col];
-  if(chartMetric){
-    compareMetric=chartMetric;
-    compareChartOrder=sortState.dir;
-  }
-  renderView();
-}
-function sortPosts(posts){
-  const k={date:'_dt',plat:'_plat',fmt:'_fmt',likes:'_likes',comments:'_comments',shares:'_shares',eng:'_eng',reach:'_reach',vviews:'_vviews'}[sortState.col];
-  return [...posts].sort((a,b)=>{
-    let va=a[k],vb=b[k];
-    if(k==='_fmt'||k==='_plat'){ va=va||''; vb=vb||''; return sortState.dir==='desc'?vb.localeCompare(va):va.localeCompare(vb); }
-    return sortState.dir==='desc'?vb-va:va-vb;
-  });
-}
 function togglePaid(id){
   LS.paid[id]=!LS.paid[id];
   if(!LS.paid[id]) delete LS.paid[id];

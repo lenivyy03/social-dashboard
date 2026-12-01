@@ -53,7 +53,7 @@ async function savePageDataCache(pageId,data){
   const tx=db.transaction(PAGE_CACHE_STORE,'readwrite');
   tx.objectStore(PAGE_CACHE_STORE).put({
     pageId:String(pageId),savedAt:Date.now(),
-    data:{posts:data.posts,fans:data.fans||0,igFans:data.igFans||0,hasIG:!!data.hasIG,debug:data.debug||{fb:[],fbVideo:[],igPhoto:[],igVideo:[]},followerHistory:data.followerHistory||{fb:[],ig:[],year:new Date().getFullYear(),loaded:false},completeWindow:!data.paging?.fb&&!data.paging?.ig}
+    data:{posts:data.posts,fans:data.fans||0,igFans:data.igFans||0,hasIG:!!data.hasIG,debug:data.debug||{fb:[],fbVideo:[],igPhoto:[],igVideo:[]},followerHistory:data.followerHistory||{fb:[],ig:[],year:new Date().getFullYear(),loaded:false},completeWindow:!data.paging?.fb&&!data.paging?.ig,loadedMonths:loadedMonthCount(data),allHistoryLoaded:!!data.allHistoryLoaded}
   });
   await transactionDone(tx); db.close();
 }
@@ -67,8 +67,9 @@ async function getPageDataCache(pageId){
   await done; db.close();
   if(!record||Date.now()-record.savedAt>PAGE_CACHE_TTL_MS) return null;
   const data=record.data;
-  data.posts=filterRecentPosts(data.posts||[]).map(p=>({...p,_dt:new Date(p.created_time),_paid:!!LS.paid[p.id]}));
-  return {...data,paging:{fb:null,ig:null},loadedMonths:4,loadingMore:false,fromCache:true,cachedAt:record.savedAt};
+  const keepExtended=Number(data.loadedMonths)>4||data.allHistoryLoaded;
+  data.posts=(keepExtended?(data.posts||[]):filterRecentPosts(data.posts||[])).map(p=>({...p,_dt:new Date(p.created_time),_paid:!!LS.paid[p.id]}));
+  return {...data,paging:{fb:null,ig:null},loadedMonths:Math.max(4,Number(data.loadedMonths)||4),allHistoryLoaded:!!data.allHistoryLoaded,loadingMore:false,fromCache:true,cachedAt:record.savedAt};
 }
 
 async function clearPageDataCache(){

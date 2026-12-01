@@ -4,7 +4,7 @@ function fmtDate(d){const raw=String(d||'');if(/^\d{4}-\d{2}-\d{2}$/.test(raw)){
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function sk(n,h){return[...Array(n)].map(()=>`<div class="skel" style="height:${h}px;border-radius:12px"></div>`).join('');}
 function loadedMonthCount(data){return Math.max(4,Number(data?.loadedMonths)||4);}
-function loadedPeriodLabel(data){const count=loadedMonthCount(data);return `Últimos ${count} meses`;}
+function loadedPeriodLabel(data){if(data?.allHistoryLoaded)return 'Todo el historial';const count=loadedMonthCount(data);return `Últimos ${count} meses`;}
 
 // Devuelve el snapshot de seguidores más cercano que ya existía cuando se publicó
 // la pieza. Nunca usa seguidores actuales para estimar el rendimiento histórico.
