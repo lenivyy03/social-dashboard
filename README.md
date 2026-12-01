@@ -14,6 +14,12 @@ Dashboard local de analítica para Facebook e Instagram, diseñado para comparar
 - Laboratorio de contenido con objetivos configurables y paquete para Codex.
 - Registro manual de mensajes, prospectos, ventas e ingresos.
 
+## Historial y comparación de publicaciones
+
+- La carga inicial abarca el mes actual y los tres anteriores. **Cargar periodo** amplía ese rango con 1, 3, 6, 12 o 24 meses adicionales, o recorre todo el historial que devuelve Meta. El periodo ampliado se conserva mientras siga vigente la caché local.
+- En **Comparar Posts**, la opción **Por fecha** ordena las barras y las tablas de más reciente a más antiguo. Los controles superiores seleccionan la métrica y el orden. La gráfica temporal de **Resumen** conserva el orden de antiguo a reciente.
+- El eje de las gráficas de publicaciones incluye día, mes y año corto. Al comparar meses de años distintos, los encabezados resaltan el año.
+
 ## Uso local
 
 Abre `index.html` en el navegador o sirve la carpeta con un servidor estático. No existe proceso de compilación ni dependencias que instalar.
@@ -31,6 +37,8 @@ Permisos habituales de Meta:
 
 ## Estructura
 
+Lee `AGENTS.md` antes de cambiar el código. Ahí están las decisiones sobre métricas de Meta, vinculación de publicaciones y cálculo del engagement.
+
 ```text
 index.html
 assets/
@@ -38,6 +46,7 @@ assets/
     styles.css
   js/
     state.js       Estado y configuración local
+    utils.js       Formatos y cálculos de analítica
     storage.js     Snapshots, respaldos e IndexedDB
     meta-api.js    Meta Graph API e insights
     charts.js      Gráficas Canvas
@@ -45,6 +54,7 @@ assets/
     reports.js     Reportes y exportación Excel
     laboratory.js Buyer personas y Laboratorio
     app.js         Navegación e inicio de la aplicación
+tests/             Pruebas de regresión con Node.js
 ```
 
 ## Privacidad y almacenamiento
@@ -61,4 +71,25 @@ GitHub Pages sirve la rama `main` desde la raíz. `index.html` debe permanecer c
 
 ## Verificación
 
-Los archivos JavaScript pueden validarse con `node --check assets/js/*.js`. El smoke test de estructura y funciones principales está en `tests/smoke.js`.
+Desde la raíz del repositorio, ejecuta las pruebas con Node.js. La prueba de Excel recibe la misma librería que carga `index.html`.
+
+```sh
+(
+  for archivo in assets/js/*.js tests/*.js; do
+    node --check "$archivo" || exit 1
+  done
+
+  directorio_pruebas=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$directorio_pruebas"' 0
+  curl -fsSL https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js \
+    -o "$directorio_pruebas/xlsx.bundle.js" || exit 1
+
+  for prueba in tests/*.js; do
+    if [ "$prueba" = tests/excel-smoke.js ]; then
+      node "$prueba" "$directorio_pruebas/xlsx.bundle.js" || exit 1
+    else
+      node "$prueba" || exit 1
+    fi
+  done
+)
+```
