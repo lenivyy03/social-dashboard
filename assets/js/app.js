@@ -24,13 +24,16 @@ function renderSidebar(){
   }).join('');
 }
 
-function selectPage(id, btn){
+function selectPage(id, btn, initialView='resumen'){
   const page=pages.find(p=>p.id===id); if(!page) return;
   document.querySelectorAll('.pg-btn').forEach(b=>b.classList.remove('active'));
   (btn||document.getElementById(`b-${id}`))?.classList.add('active');
   document.getElementById('cmpBtn').classList.remove('active');
-  currentPage=page; currentView='resumen'; closeSB();
+  currentPage=page; currentView=initialView; closeSB();
+  compareMonthA=null; compareMonthB=null; growthYear=null;
+  labOutcomeMonth=''; labOutcomePlatform='todos'; labOutcomeSearch='';
   renderShell(page);
+  document.querySelectorAll('.vtab').forEach(t=>t.classList.toggle('active',t.dataset.v===currentView));
   let initialized=false;
   const showProgress=()=>{
     if(currentPage?.id!==page.id) return;
@@ -102,7 +105,10 @@ function renderShell(page){
   document.getElementById('welcome').style.display='none';
   c.style.display='block';
   c.innerHTML=`
-    <div class="main-header"><div><div class="main-title">${esc(page.name)}</div><div class="main-sub" id="subLine">Cargando datos...</div></div></div>
+    <div class="main-header">
+      <div><div class="main-title">${esc(page.name)}</div><div class="main-sub" id="subLine">Cargando datos...</div></div>
+      <div class="controls"><button class="ctrl-btn" id="refreshPageBtn" onclick="refreshCurrentPage()" title="Ignorar caché local y volver a consultar Meta">↻ Actualizar</button></div>
+    </div>
     <div class="vtabs">
       <button class="vtab active" data-v="resumen" onclick="setView('resumen')">📊 Resumen</button>
       <button class="vtab" data-v="comparar" onclick="setView('comparar')">📈 Comparar Posts</button>
@@ -171,6 +177,15 @@ function welcomeErr(msg){const w=document.getElementById('welcome');w.style.disp
 function openTM(){document.getElementById('tkModal').style.display='flex';if(TOKEN)document.getElementById('tkInput').value=TOKEN;}
 function closeTM(){document.getElementById('tkModal').style.display='none';}
 function saveTK(){const t=document.getElementById('tkInput').value.trim();if(!t)return;TOKEN=t;localStorage.setItem('meta_token',t);closeTM();cache={};clearPageDataCache().catch(()=>{});init();}
+async function refreshCurrentPage(){
+  if(!currentPage) return;
+  const pageId=currentPage.id,activeView=currentView;
+  delete cache[pageId];
+  Object.keys(LS.metricSupport).forEach(key=>{ if(key.startsWith(`v25:${pageId}:`)) delete LS.metricSupport[key]; });
+  LS.save();
+  await deletePageDataCache(pageId).catch(()=>{});
+  selectPage(pageId,null,activeView);
+}
 function toggleSB(){document.getElementById('sidebar').classList.toggle('open');document.getElementById('sOv').classList.toggle('show');}
 function closeSB(){document.getElementById('sidebar').classList.remove('open');document.getElementById('sOv').classList.remove('show');}
 

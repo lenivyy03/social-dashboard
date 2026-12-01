@@ -1,7 +1,9 @@
 // ════════ REPORT ════════
 function genReport(pageId){
   const data=cache[pageId]; if(!data?.posts?.length) return;
-  const {posts,fans}=data; const page=pages.find(p=>p.id===pageId);
+  const posts=typeof P==='function'?P(data):data.posts;
+  if(!posts.length) return alert('No hay publicaciones en el filtro actual para generar el reporte.');
+  const {fans,igFans,hasIG}=data; const page=pages.find(p=>p.id===pageId);
   const org=posts.filter(p=>!p._paid), paid=posts.filter(p=>p._paid);
   const evaluated=org.map(post=>({post,...calculatePostER(post,LS.snaps[pageId]||[])}));
   const excluded=evaluated.filter(row=>!row.rankable);
@@ -13,11 +15,15 @@ function genReport(pageId){
   const dayEng=[0,0,0,0,0,0,0],dayCnt=[0,0,0,0,0,0,0];
   org.forEach(p=>{const d=p._dt.getDay();dayEng[d]+=p._eng;dayCnt[d]++;});
   const dayAvg=dayEng.map((v,i)=>dayCnt[i]?Math.round(v/dayCnt[i]):0);
-  const report=`=== REPORTE SOCIAL MEDIA (v4) ===
+  const periodText=monthFilter?(typeof monthLabel==='function'?monthLabel(monthFilter):monthFilter):loadedPeriodLabel(data);
+  const platText=platFilter==='fb'?'Solo Facebook':platFilter==='ig'?'Solo Instagram':'Facebook + Instagram';
+  const followersLine=`Seguidores FB: ${fmt(fans)}${hasIG?` | Seguidores IG: ${fmt(igFans)}`:''}`;
+  const report=`=== REPORTE SOCIAL MEDIA (v5) ===
 Página: ${page?.name||pageId}
 Fecha: ${fmtDate(new Date())}
-Seguidores: ${fmt(fans)}
-Posts totales: ${posts.length} — FB: ${posts.filter(p=>p._plat==='FB').length}, IG: ${posts.filter(p=>p._plat==='IG').length} (${org.length} orgánicos, ${paid.length} pagados marcados)
+Filtro activo: ${periodText} · ${platText}
+${followersLine}
+Posts en reporte: ${posts.length} — FB: ${posts.filter(p=>p._plat==='FB').length}, IG: ${posts.filter(p=>p._plat==='IG').length} (${org.length} orgánicos, ${paid.length} pagados marcados)
 Engagement Rate ORGÁNICO comparable: ${erOrg}${erOrg==='N/D'?'':'%'}
 Metodología ER: alcance real; si falta, snapshot de seguidores de la fecha (estimado); si ambos faltan, se excluye.
 Posts excluidos por falta de datos: ${excluded.length}

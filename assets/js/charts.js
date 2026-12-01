@@ -3,7 +3,7 @@ function setupCanvas(c,W,H){ const dpr=window.devicePixelRatio||1; c.width=W*dpr
 
 function drawTimeline(posts,id){
   const c=document.getElementById(id); if(!c)return;
-  const W=c.parentElement.clientWidth-36,H=200; setupCanvas(c,W,H);
+  const W=Math.max(220,(c.parentElement?.clientWidth||320)-36),H=200; setupCanvas(c,W,H);
   const sorted=[...posts].sort((a,b)=>a._dt-b._dt);
   const mixed=platFilter==='todos';
   const colors=mixed?sorted.map(p=>p._plat==='IG'?'#E1306C':'#1877F2'):'#111111';
@@ -13,9 +13,9 @@ function drawTimeline(posts,id){
 function drawBars(posts,id,metricKey='_eng',maxOverride=null,orderMode='chronological'){
   const c=document.getElementById(id); if(!c)return;
   const sorted=orderComparePosts(posts,metricKey,orderMode);
-  const W=c.parentElement.clientWidth-36,H=220; setupCanvas(c,W,H);
+  const W=Math.max(220,(c.parentElement?.clientWidth||320)-36),H=220; setupCanvas(c,W,H);
   const mixed=platFilter==='todos';
-  const colors=mixed?sorted.map(p=>p._plat==='IG'?'#E1306C':'#1877F2'):'#111111';
+  const colors=mixed?sorted.map(p=>p._plat==='IG'?'#E1306C':p._plat==='FB'?'#1877F2':'#111111'):'#111111';
   barChartLabeled(c.getContext('2d'),W,H,sorted.map(p=>p[metricKey]||0),sorted.map(p=>`${String(p._dt.getDate()).padStart(2,'0')}/${String(p._dt.getMonth()+1).padStart(2,'0')}/${String(p._dt.getFullYear()).slice(-2)}`),colors,sorted.map(p=>p._paid),maxOverride,{platforms:mixed});
 }
 
@@ -34,7 +34,7 @@ function barChartLabeled(ctx,W,H,data,labels,colors,paidArr,maxOverride=null,leg
   const bW=Math.max(4,Math.min(26,cW/count-3)),gap=cW/count;
   const labelStep=Math.max(1,Math.ceil(data.length/8));
   ctx.clearRect(0,0,W,H);
-  for(let i=0;i<=4;i++){const y=pad.t+(cH/4)*i;ctx.strokeStyle='rgba(17,17,17,0.12)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(W-pad.r,y);ctx.stroke();ctx.fillStyle='#8a8a8a';ctx.font='9px Share Tech Mono';ctx.textAlign='right';ctx.fillText(fmt(Math.round(max*(1-i/4))),pad.l-4,y+3);}
+  for(let i=0;i<=4;i++){const y=pad.t+(cH/4)*i;ctx.strokeStyle='rgba(17,17,17,0.12)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(W-pad.r,y);ctx.stroke();ctx.fillStyle='#8a8a8a';ctx.font='9px JetBrains Mono';ctx.textAlign='right';ctx.fillText(fmt(Math.round(max*(1-i/4))),pad.l-4,y+3);}
   data.forEach((v,i)=>{
     const x=pad.l+i*gap+(gap-bW)/2,h=(v/max)*cH,y=pad.t+cH-h;
     const isPaid=Array.isArray(paidArr)&&paidArr[i];
@@ -81,11 +81,11 @@ function lineChart(ctx,W,H,data,labels,color,fill){
   const pad={t:12,b:28,l:42,r:10},cW=W-pad.l-pad.r,cH=H-pad.t-pad.b;
   const max=Math.max(...data),min=Math.min(...data),range=max-min||1;
   ctx.clearRect(0,0,W,H);
-  for(let i=0;i<=4;i++){const y=pad.t+(cH/4)*i;ctx.strokeStyle='rgba(17,17,17,0.12)';ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(W-pad.r,y);ctx.stroke();ctx.fillStyle='#8a8a8a';ctx.font='9px Share Tech Mono';ctx.textAlign='right';ctx.fillText(fmt(Math.round(max-(range*i/4))),pad.l-4,y+3);}
+  for(let i=0;i<=4;i++){const y=pad.t+(cH/4)*i;ctx.strokeStyle='rgba(17,17,17,0.12)';ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(W-pad.r,y);ctx.stroke();ctx.fillStyle='#8a8a8a';ctx.font='9px JetBrains Mono';ctx.textAlign='right';ctx.fillText(fmt(Math.round(max-(range*i/4))),pad.l-4,y+3);}
   const px=i=>pad.l+(cW/(data.length-1||1))*i, py=v=>pad.t+cH-((v-min)/range)*cH;
   if(fill){ctx.beginPath();ctx.moveTo(px(0),pad.t+cH);data.forEach((v,i)=>ctx.lineTo(px(i),py(v)));ctx.lineTo(px(data.length-1),pad.t+cH);ctx.closePath();const g=ctx.createLinearGradient(0,pad.t,0,pad.t+cH);g.addColorStop(0,'rgba(17,17,17,0.15)');g.addColorStop(1,'rgba(17,17,17,0)');ctx.fillStyle=g;ctx.fill();}
   ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();data.forEach((v,i)=>{i===0?ctx.moveTo(px(i),py(v)):ctx.lineTo(px(i),py(v));});ctx.stroke();
   data.forEach((v,i)=>{ctx.fillStyle=color;ctx.beginPath();ctx.arc(px(i),py(v),2.5,0,Math.PI*2);ctx.fill();});
   const step=Math.max(1,Math.ceil(data.length/8));
-  labels.forEach((l,i)=>{if(i%step===0||i===data.length-1){ctx.fillStyle='#8a8a8a';ctx.font='8px Share Tech Mono';ctx.textAlign='center';ctx.fillText(l,px(i),H-4);}});
+  labels.forEach((l,i)=>{if(i%step===0||i===data.length-1){ctx.fillStyle='#8a8a8a';ctx.font='8px JetBrains Mono';ctx.textAlign='center';ctx.fillText(l,px(i),H-4);}});
 }

@@ -161,7 +161,7 @@ function importPersonaFile(input){
       else {p.name=file.name.replace(/\.[^.]+$/,'');p.profile=String(reader.result).trim();}
       getPagePersonas(currentPage.id).push(p);getLabDraft(currentPage.id).personaId=p.id;LS.save();renderView();
     }catch(e){alert('No se pudo leer el buyer persona: '+e.message);}
-  };reader.readAsText(file);
+  };reader.readAsText(file);input.value='';
 }
 
 function saveLabDraft(){

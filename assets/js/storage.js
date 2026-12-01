@@ -79,6 +79,13 @@ async function clearPageDataCache(){
   await transactionDone(tx); db.close();
 }
 
+async function deletePageDataCache(pageId){
+  const db=await openAnalyticsDB();
+  const tx=db.transaction(PAGE_CACHE_STORE,'readwrite');
+  tx.objectStore(PAGE_CACHE_STORE).delete(String(pageId));
+  await transactionDone(tx); db.close();
+}
+
 function postSnapshotRecord(pageId,p,capturedAt){
   const dateKey=capturedAt.slice(0,10); // un punto por día; se actualiza si abres varias veces
   return {
@@ -123,10 +130,73 @@ async function getPostSnapshots(pageId){
   return rows.sort((a,b)=>a.capturedAt.localeCompare(b.capturedAt));
 }
 
+async function getAllPostSnapshots(){
+  const db=await openAnalyticsDB();
+  const tx=db.transaction(POST_SNAPSHOT_STORE,'readonly');
+  const done=transactionDone(tx);
+  const req=tx.objectStore(POST_SNAPSHOT_STORE).getAll();
+  const rows=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error);});
+  await done; db.close();
+  return rows.sort((a,b)=>a.capturedAt.localeCompare(b.capturedAt));
+}
+
+function mergePageSnapshots(existing={},incoming={}){
+  const merged={...existing};
+  Object.entries(incoming||{}).forEach(([pageId,rows])=>{
+    if(!Array.isArray(rows)) return;
+    const byDate=new Map((merged[pageId]||[]).map(item=>[item.date,{...item}]));
+    rows.forEach(item=>{
+      if(!item?.date) return;
+      const prev=byDate.get(item.date);
+      byDate.set(item.date,prev?{...prev,...item,igFans:item.igFans!==undefined?item.igFans:prev.igFans}:{...item});
+    });
+    merged[pageId]=[...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date)).slice(-400);
+  });
+  return merged;
+}
+
+function mergePairs(existing=[],incoming=[]){
+  const byKey=new Map();
+  [...existing,...(Array.isArray(incoming)?incoming:[])].forEach(pair=>{
+    if(!pair?.fb||!pair?.ig) return;
+    byKey.set(`${pair.fb}|${pair.ig}`,{fb:pair.fb,ig:pair.ig,auto:!!pair.auto});
+  });
+  return [...byKey.values()];
+}
+
+function buildBackupPayload(postSnapshots=[]){
+  return {
+    version:2,
+    exportedAt:new Date().toISOString(),
+    pageId:currentPage?.id||null,
+    paid:LS.paid,
+    snaps:LS.snaps,
+    pairs:LS.pairs,
+    rejected:LS.rejected,
+    personas:LS.personas,
+    labDrafts:LS.labDrafts,
+    outcomes:LS.outcomes,
+    postSnapshots
+  };
+}
+
+async function applyBackupPayload(data){
+  if(!data||![1,2].includes(data.version)) throw new Error('Formato de respaldo no reconocido.');
+  if(data.paid&&typeof data.paid==='object') LS.paid={...LS.paid,...data.paid};
+  if(data.snaps&&typeof data.snaps==='object') LS.snaps=mergePageSnapshots(LS.snaps,data.snaps);
+  if(Array.isArray(data.pairs)) LS.pairs=mergePairs(LS.pairs,data.pairs);
+  if(Array.isArray(data.rejected)) LS.rejected=[...new Set([...LS.rejected,...data.rejected.filter(Boolean)])];
+  LS.personas={...LS.personas,...(data.personas||{})};
+  LS.labDrafts={...LS.labDrafts,...(data.labDrafts||{})};
+  LS.outcomes={...LS.outcomes,...(data.outcomes||{})};
+  LS.save();
+  Object.values(cache).forEach(entry=>entry?.posts?.forEach(post=>{post._paid=!!LS.paid[post.id];}));
+  await restorePostSnapshots(data.postSnapshots||[]);
+}
+
 async function exportDashboardBackup(){
-  const postSnapshots=currentPage?await getPostSnapshots(currentPage.id):[];
-  const payload={version:1,exportedAt:new Date().toISOString(),pageId:currentPage?.id||null,
-    personas:LS.personas,labDrafts:LS.labDrafts,outcomes:LS.outcomes,postSnapshots};
+  const postSnapshots=await getAllPostSnapshots().catch(()=>currentPage?getPostSnapshots(currentPage.id):[]);
+  const payload=buildBackupPayload(postSnapshots);
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
   a.download=`social-dashboard-respaldo-${new Date().toISOString().slice(0,10)}.json`;a.click();
@@ -145,12 +215,10 @@ function importDashboardBackup(input){
   const reader=new FileReader();reader.onload=async()=>{
     try{
       const data=JSON.parse(reader.result);
-      if(!data||data.version!==1)throw new Error('Formato de respaldo no reconocido.');
-      if(!confirm('¿Importar buyer personas, borradores, resultados y snapshots de este respaldo?'))return;
-      LS.personas={...LS.personas,...(data.personas||{})};
-      LS.labDrafts={...LS.labDrafts,...(data.labDrafts||{})};
-      LS.outcomes={...LS.outcomes,...(data.outcomes||{})};LS.save();
-      await restorePostSnapshots(data.postSnapshots||[]);renderView();
+      if(!data||![1,2].includes(data.version))throw new Error('Formato de respaldo no reconocido.');
+      if(!confirm('¿Importar buyer personas, borradores, resultados, marcas de pagado, vínculos y snapshots de este respaldo?'))return;
+      await applyBackupPayload(data);
+      renderView();
     }catch(e){alert('No se pudo importar el respaldo: '+e.message);}
   };reader.readAsText(file);input.value='';
 }
