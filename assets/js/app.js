@@ -36,11 +36,14 @@ function selectPage(id, btn, initialView='resumen'){
   document.querySelectorAll('.vtab').forEach(t=>t.classList.toggle('active',t.dataset.v===currentView));
   let initialized=false;
   const showProgress=()=>{
-    if(currentPage?.id!==page.id) return;
+    if(currentPage?.id!==page.id||!document.getElementById('viewBody')) return;
     if(!initialized){ initMonthFilter(); initialized=true; }
     renderView();
   };
-  loadPageData(page.id,showProgress).then(showProgress).catch(e=>{ document.getElementById('viewBody').innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Error</h3><p>${esc(e.message)}</p></div>`; });
+  loadPageData(page.id,showProgress).then(showProgress).catch(e=>{
+    const body=document.getElementById('viewBody');
+    if(currentPage?.id===page.id&&body) body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Error</h3><p>${esc(e.message)}</p></div>`;
+  });
 }
 
 // Mes por default: el mes calendario actual si hay posts ahí; si no, el mes más
@@ -152,8 +155,10 @@ function setView(v){
 
 // ── VIEW ROUTER ──
 function renderView(){
+  const body=document.getElementById('viewBody');
+  if(!currentPage||!body) return;
   const data=cache[currentPage.id];
-  if(!data){ document.getElementById('viewBody').innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Sin datos</h3></div>`; return; }
+  if(!data){ body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Sin datos</h3></div>`; return; }
   const nFb=data.posts.filter(p=>p._plat==='FB').length, nIg=data.posts.filter(p=>p._plat==='IG').length;
   const loadNote=data.metricsLoading?' · ⏳ completando alcance y views':data.fromCache?' · ⚡ datos guardados':'';
   document.getElementById('subLine').textContent=`${loadedPeriodLabel(data)} · 📘 ${nFb} posts · ${fmt(data.fans)} seg.${data.hasIG?` | 📸 ${nIg} posts · ${fmt(data.igFans)} seg.`:''}${loadNote}`;

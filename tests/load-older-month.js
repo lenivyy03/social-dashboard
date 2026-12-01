@@ -24,16 +24,19 @@ for(const file of ['assets/js/state.js','assets/js/utils.js','assets/js/meta-api
     globalThis.__until=Math.floor(range.end.getTime()/1000);
     globalThis.__monthDate=new Date(range.start.getFullYear(),range.start.getMonth(),10,12).toISOString();
     globalThis.__paths=[];
-    cache={'page-1':{posts:[],fans:100,hasIG:false,loadedMonths:4,loadingMore:false,debug:{fb:[],fbVideo:[],igPhoto:[],igVideo:[]}}};
+    const recent={id:'recent-fb',created_time:new Date().toISOString(),_plat:'FB'};
+    cache={'page-1':{posts:[recent],fans:100,hasIG:false,loadedMonths:4,loadingMore:false,debug:{fb:[],fbVideo:[],igPhoto:[],igVideo:[]}}};
     api=async path=>{__paths.push(path);return {data:[{id:'older-fb',created_time:__monthDate,message:'Mes anterior',likes:{summary:{total_count:4}},comments:{summary:{total_count:1}},shares:{count:1}}],paging:{}};};
     enrichFBPosts=async posts=>{posts.forEach(p=>p._reach=25);return {fb:['post_media_view'],fbVideo:[]};};
     enrichIGPosts=async()=>({igPhoto:[],igVideo:[]});
-    renderView=()=>{};autoLinkSameDay=()=>{};recordSnapshot=()=>{};savePageDataCache=async()=>{};
+    renderView=()=>{};autoLinkSameDay=()=>{};savePageDataCache=async()=>{};
+    recordSnapshot=(_id,_fans,_ig,posts,observed)=>{globalThis.__snapshot={posts,observed};};
   `,context);
 
   await vm.runInContext(`loadMorePosts('page-1','3')`,context);
   assert.equal(vm.runInContext("cache['page-1'].loadedMonths",context),7);
-  assert.equal(vm.runInContext("cache['page-1'].posts[0].id",context),'older-fb');
+  assert.deepEqual(Array.from(context.__snapshot.posts,post=>post.id),['recent-fb','older-fb']);
+  assert.deepEqual(Array.from(context.__snapshot.observed,post=>post.id),['older-fb'],'El rango anterior solo genera observaciones de los posts consultados');
   assert.match(context.__paths[0],new RegExp(`since=${context.__since}`));
   assert.match(context.__paths[0],new RegExp(`until=${context.__until}`));
   vm.runInContext(`__paths=[];`,context);

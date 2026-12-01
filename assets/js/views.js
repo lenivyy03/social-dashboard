@@ -618,36 +618,82 @@ function viewAnalisis(data){
 }
 
 // ════════ COMPARE PAGES ════════
+const COMPARE_POST_LIMIT=15;
+
+function summarizePageComparison(posts,followers){
+  const counts={FB:0,IG:0},actual=[],estimated=[];
+  const engagements=posts.map(post=>{
+    counts[post._plat]++;
+    // El endpoint ligero de Instagram solo entrega likes y comentarios.
+    const engagement=(post._likes||0)+(post._comments||0)+(post._plat==='FB'?(post._shares||0):0);
+    // _reach también puede contener impresiones o vistas. Verifica su origen.
+    const reach=post._plat==='FB'?post._ins?.post_impressions_unique:post._ins?.reach;
+    const fans=followers[post._plat];
+    if(reach>0) actual.push(engagement/reach*100);
+    if(fans>0) estimated.push(engagement/fans*100);
+    return engagement;
+  });
+  const rates=actual.length?actual:estimated;
+  return {counts,n:posts.length,avgEng:posts.length?Number(avg(engagements).toFixed(1)):null,
+    er:rates.length?avg(rates):null,erSample:rates.length,erActual:actual.length>0};
+}
+
+async function loadPageComparison(page){
+  const data=cache[page.id],igId=page.instagram_business_account?.id;
+  const fbFollowers=data?.fbFollowers??page.followers_count??null;
+  if(data){
+    const fb=data.posts.filter(post=>post._plat==='FB').slice(0,COMPARE_POST_LIMIT);
+    const ig=data.posts.filter(post=>post._plat==='IG').slice(0,COMPARE_POST_LIMIT);
+    const followers={FB:fbFollowers,IG:igId?data.igFans??null:null};
+    return {page,followers,...summarizePageComparison([...fb,...ig],followers),errors:[]};
+  }
+
+  const t=window._pt?.[page.id]||TOKEN;
+  const [fb,ig,igProfile]=await Promise.allSettled([
+    api(`/${page.id}/posts?fields=id,created_time,likes.summary(true),comments.summary(true),shares&limit=${COMPARE_POST_LIMIT}`,t),
+    igId?api(`/${igId}/media?fields=id,timestamp,like_count,comments_count&limit=${COMPARE_POST_LIMIT}`,t):null,
+    igId?api(`/${igId}?fields=followers_count`,t):null
+  ]);
+  const fbPosts=(fb.value?.data||[]).slice(0,COMPARE_POST_LIMIT).map(post=>({...post,_plat:'FB'}));
+  const igPosts=(ig.value?.data||[]).slice(0,COMPARE_POST_LIMIT).map(igMediaToPost);
+  const followers={FB:fbFollowers,IG:igProfile.value?.followers_count??null};
+  const errors=[fb.status==='rejected'?'Posts FB':null,ig.status==='rejected'?'Posts IG':null,igProfile.status==='rejected'?'Seguidores IG':null].filter(Boolean);
+  return {page,followers,...summarizePageComparison(prepareLoadedPosts([...fbPosts,...igPosts]),followers),errors};
+}
+
 async function showCompare(){
   document.querySelectorAll('.pg-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('cmpBtn').classList.add('active'); closeSB();
   const c=document.getElementById('pgContent');
   document.getElementById('welcome').style.display='none'; c.style.display='block';
-  c.innerHTML=`<div class="main-header"><div><div class="main-title">Comparar Todas</div><div class="main-sub">Vista general de tus negocios</div></div></div>
-    <div class="cmp-grid" id="cGrid">${sk(pages.length,180)}</div>
+  c.innerHTML=`<div class="main-header"><div><div class="main-title">Comparar Todas</div><div class="main-sub">Hasta ${COMPARE_POST_LIMIT} posts recientes disponibles por red · Interacciones: likes y comentarios en ambas redes, más compartidos en Facebook</div></div></div>
+    <div class="cmp-grid" id="cGrid" aria-busy="true">${pages.map(()=>'<div class="skel cmp-skel" aria-hidden="true"></div>').join('')}</div>
     <div class="card-box"><div class="card-hdr"><div class="card-title">Engagement Promedio por Página</div></div><canvas id="cmpBars"></canvas></div>`;
-  const results=await Promise.allSettled(pages.map(async p=>{
-    const t=window._pt[p.id]||TOKEN;
-    try{
-      const r=await api(`/${p.id}/posts?fields=id,likes.summary(true),comments.summary(true),shares&limit=15`,t);
-      const posts=r.data||[];
-      const eng=posts.map(x=>(x.likes?.summary?.total_count||0)+(x.comments?.summary?.total_count||0)+(x.shares?.count||0));
-      return{...p,avgEng:Math.round(avg(eng)),n:posts.length};
-    }catch{return{...p,avgEng:0,n:0};}
-  }));
-  const vals=results.map(r=>r.value);
-  document.getElementById('cGrid').innerHTML=vals.map(p=>{
-    const pic=p.picture?.data?.url||''; const fans=p.fan_count||p.followers_count||0;
-    return `<div class="cmp-card"><div class="cmp-pic">${pic?`<img src="${pic}"/>`:'👤'}</div>
-      <div class="cmp-name">${esc(p.name)}</div><div class="cmp-fans">${fmt(fans)} seg.${p.instagram_business_account?' · 📸':''}</div>
-      <div class="cmp-stats">
-        <div><div class="csv2 bl">${fmt(fans)}</div><div class="csl2">Seguidores</div></div>
-        <div><div class="csv2 pu">${p.n}</div><div class="csl2">Posts</div></div>
-        <div><div class="csv2 gr">${fmt(p.avgEng)}</div><div class="csl2">Avg Eng</div></div>
-        <div><div class="csv2 ye">${fans>0?((p.avgEng/fans)*100).toFixed(1)+'%':'—'}</div><div class="csl2">ER Est.</div></div>
-      </div></div>`;
+  const grid=document.getElementById('cGrid');
+  const results=await Promise.all(pages.map(loadPageComparison));
+  if(document.getElementById('cGrid')!==grid) return;
+
+  grid.innerHTML=results.map(({page,followers,counts,n,avgEng,er,erSample,erActual,errors},index)=>{
+    const pic=page.picture?.data?.url;
+    const erLabel=erActual?'ER · alcance real':er===null?'ER sin datos':'ER est. sobre seguidores';
+    return `<button type="button" class="cmp-card" data-page-id="${esc(page.id)}" aria-label="Abrir ${esc(page.name)}" aria-describedby="cmp-stats-${index}">
+      <span class="cmp-pic" aria-hidden="true">${pic?`<img src="${esc(pic)}" alt="">`:'👤'}</span>
+      <span class="cmp-name">${esc(page.name)}</span>
+      <span class="cmp-stats" id="cmp-stats-${index}">
+        <span><strong class="csv2 bl">${fmt(followers.FB)}</strong><small class="csl2">Seguidores FB</small></span>
+        <span><strong class="csv2 pu">${fmt(followers.IG)}</strong><small class="csl2">Seguidores IG</small></span>
+        <span><strong class="csv2 pu">${n}</strong><small class="csl2">Posts · ${counts.FB} FB / ${counts.IG} IG</small></span>
+        <span><strong class="csv2 gr">${fmt(avgEng)}</strong><small class="csl2">Engagement promedio</small></span>
+        <span class="cmp-er"><strong class="csv2 ye">${er===null?'—':er.toFixed(2)+'%'}</strong><small class="csl2">${erLabel}${erSample?` · ${erSample} de ${n} posts`:''}</small></span>
+        ${errors.length?`<span class="cmp-note">Datos de Meta no disponibles · ${errors.join(', ')}</span>`:''}
+      </span>
+    </button>`;
   }).join('');
+  grid.setAttribute('aria-busy','false');
+  grid.querySelectorAll('.cmp-card').forEach(card=>card.addEventListener('click',()=>selectPage(card.dataset.pageId)));
   const c2=document.getElementById('cmpBars');
+  const chartRows=results.filter(result=>result.avgEng!==null);
+  if(!chartRows.length){c2.replaceWith('Sin publicaciones disponibles para graficar.');return;}
   const W=Math.max(220,(c2.parentElement?.clientWidth||320)-36),H=200; setupCanvas(c2,W,H);
-  barChartLabeled(c2.getContext('2d'),W,H,vals.map(p=>p.avgEng),vals.map(p=>p.name.slice(0,12)),'#111111');
+  barChartLabeled(c2.getContext('2d'),W,H,chartRows.map(result=>result.avgEng),chartRows.map(result=>result.page.name.slice(0,12)),'#111111');
 }

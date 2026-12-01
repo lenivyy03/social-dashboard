@@ -1,9 +1,9 @@
 # Social Dashboard — Contexto del proyecto
 
 Dashboard de analítica para Meta (Facebook + Instagram) construido para Angel Ortega,
-social media manager en Hermosillo. Aplicación estática modular, sin build step:
-`index.html` como entrada, CSS y JavaScript separados bajo `assets/`, Canvas para gráficas
-y SheetJS (CDN) para exportar Excel. Se publica gratis vía GitHub Pages.
+social media manager en Hermosillo. Aplicación estática modular, sin build step, con
+`index.html` como entrada, JavaScript nativo, Canvas y `xlsx-js-style@1.2.0` por CDN.
+Se publica vía GitHub Pages.
 
 ## Cómo correrlo
 Abrir `index.html` en el navegador. Pide un Access Token de Meta Graph API (se guarda en
@@ -15,22 +15,46 @@ Permisos de Meta necesarios (Graph API Explorer → developers.facebook.com/tool
 Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio, sin error).
 
 ## Arquitectura
-- `assets/js/state.js` — estado global, objetivos y preferencias locales.
-- `assets/js/meta-api.js` — carga de publicaciones, insights y diagnóstico de métricas.
-- `assets/js/storage.js` — snapshots agregados y snapshots por publicación en IndexedDB.
-- `assets/js/views.js` — vistas de analítica existentes.
-- `assets/js/laboratory.js` — buyer personas, objetivos, resultados de negocio y paquete para Codex.
-- `assets/js/reports.js` — reportes y exportación Excel.
-- `assets/js/app.js` — navegación e inicialización.
-- `loadPageData(pageId)` — trae los primeros 50 posts de FB + IG, corre insights,
-  hace merge, cachea en memoria (`cache[pageId]`) y guarda snapshots. Los lotes anteriores
-  se cargan bajo demanda mediante los cursores de paginación de Meta.
+- `assets/css/styles.css` contiene el tema compartido. `assets/js/state.js` define el estado
+  y las preferencias locales. `utils.js` concentra formateo y cálculos de analítica.
+- En `assets/js/`, `meta-api.js` consulta Meta, `storage.js` administra históricos, caché y
+  respaldos, `charts.js` dibuja en Canvas, `views.js` contiene las vistas, `reports.js`
+  genera reportes y Excel, `laboratory.js` maneja el Laboratorio y `app.js` lo conecta todo.
+- `loadPageData(pageId)` carga el mes calendario actual y los tres anteriores. Meta
+  devuelve lotes de 50 por red. La carga sigue la paginación dentro de esa ventana en
+  segundo plano, enriquece las publicaciones con insights y guarda caché en memoria y
+  en IndexedDB. La caché persistente dura dos horas.
+- `loadMorePosts(pageId, rango)` amplía el historial en 1, 3, 6, 12 o 24 meses, o recorre
+  todo el historial disponible en Meta. Deduplica por ID y conserva el periodo ampliado
+  mientras la caché siga vigente.
 - `probeMetrics(sampleIds, candidates, token)` — prueba qué métricas responde Meta ANTES
   de pedirlas en bulk. Prueba contra 2-3 posts de muestra (no solo 1) para no perder
   métricas válidas por mala suerte con el primer post. Es seguro agregar candidatas
   especulativas a las listas — si Meta no las reconoce, simplemente se descartan.
 - `batchInsights(ids, metrics, token)` — pide insights en bloques de 50 (límite real de
   Meta para batch requests; con 100 posts de golpe la llamada completa fallaba).
+- **Comparar Todas** usa hasta 15 publicaciones recientes disponibles por red, desde la
+  caché en memoria o mediante consultas ligeras en paralelo. Reporta seguidores por red,
+  promedio de interacciones y ER sobre alcance real verificable cuando lo hay. Si solo
+  hay seguidores, indica que el ER usa el total actual de la red de cada publicación.
+
+## Almacenamiento y Laboratorio
+
+- El respaldo JSON v2 incluye marcas de pagado, vínculos y rechazos, perfiles, borradores,
+  resultados de negocio, snapshots de seguidores y snapshots por publicación de todas
+  las cuentas. La importación admite v1 y v2 y combina los datos locales. El respaldo
+  excluye tokens, caché de páginas y URLs de paginación.
+- El Laboratorio guarda buyer personas, objetivos según red y formato, borradores y
+  resultados de negocio. El paso 05 y el paquete para Codex resumen los snapshots por
+  edad desde la publicación (≤24 h, >24 a 72 h, >72 h a 7 días y >7 días). Se guarda una
+  captura por publicación y día UTC cuando se consultan sus métricas. Cada promedio
+  usa la última captura de cada publicación en la ventana. La variación se calcula
+  para la misma publicación con datos en dos ventanas y base mayor a cero.
+  El alcance registrado en el histórico puede incluir impresiones o vistas.
+- Una futura integración con Meta Marketing API para gasto y entrega requiere
+  `ads_read`, acceso a la cuenta publicitaria consultada como `act_<id>` y usar
+  `effective_object_story_id` del creativo, cuando exista, para vincularlo con la
+  publicación de Facebook. La tarea sigue pendiente y el marcado de pagado es manual.
 
 ## Métricas de Meta — historial de depreciaciones (IMPORTANTE, cambia seguido)
 Meta mata métricas de insights cada pocos meses sin avisar mucho. Esto YA nos pasó dos
@@ -75,9 +99,25 @@ completamente independientes, no hay forma de saber que son la misma pieza desde
   bordes negros sólidos, sin border-radius, un solo acento naranja (#ff3d00), tipografía
   Space Grotesk (títulos) + JetBrains Mono (todo lo demás). Colores de marca reales para
   las etiquetas FB (#1877F2) e IG (#E1306C). No usar gradientes ni glassmorphism.
-- **Snapshots de seguidores**: Meta no da histórico diario, así que se guarda un snapshot
-  local cada vez que se abre el dashboard (`recordSnapshot`), acumulando tendencia real
-  con el tiempo en vez de depender de la API.
+- **Seguidores nuevos de Facebook**: `page_daily_follows` se consulta por año calendario
+  en ventanas de hasta 89 días. El selector carga los años anteriores bajo demanda.
+- **Seguidores nuevos de Instagram**: `follower_count` se consulta únicamente para los
+  últimos 30 días y se presenta siempre como una ventana parcial, nunca como total anual.
+  `fetchInstagramFollowerHistory` devuelve `{rows, windowDays: 30}`. No volver a pedir el
+  año completo ni a descartar toda la respuesta porque algún día venga vacío.
+- **Snapshots de seguidores**: se guarda un snapshot local cada vez que se abre el
+  dashboard (`recordSnapshot`). Cada entrada de `sd_snaps` usa
+  `{date, fans, igFans, avgEng}`; `igFans` puede faltar en entradas antiguas y debe seguir
+  siendo compatible. Esto permite acumular la tendencia anual local de ambas redes.
+- **Metodología de Engagement Rate para Análisis y Reporte**: para cada publicación
+  orgánica se usa, en orden:
+  (1) engagement / alcance guardado en `_reach`; (2) si no hay alcance, engagement / seguidores del
+  snapshot local más cercano cuya fecha sea anterior o igual a la publicación (para IG,
+  `igFans` y como respaldo `fans`), marcado como estimado; (3) si tampoco existe ese
+  snapshot, la publicación se excluye del ranking. Nunca usar seguidores actuales para
+  puntuar publicaciones antiguas. El score expresa el percentil dentro de la misma red
+  y formato. El campo `_reach` conserva los sustitutos de alcance de la carga histórica
+  cuando Meta no devuelve alcance real.
 
 ## Clientes que usa el usuario (contexto de negocio, no técnico)
 Botas San Felipe del Río, ALS (Ambientes Laborales Saludables), Dra. Laura Quintanar
@@ -89,3 +129,7 @@ y pedir análisis con la skill de social media manager.
 ## Deploy
 GitHub Pages, branch `main`, root. El archivo se llama `index.html` (no otro nombre, o
 GitHub Pages no lo sirve en la raíz). Repo: github.com/lenivyy03/social-dashboard (privado).
+Las páginas estáticas `terms.html` y `privacy.html` contienen los términos y la política de
+privacidad. GitHub Actions comprueba la sintaxis y ejecuta todos los scripts de
+`tests/` en push a `main` y en pull requests. Los pasos de verificación local están
+en `README.md`.

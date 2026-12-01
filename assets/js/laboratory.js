@@ -107,8 +107,7 @@ function viewLaboratorio(data){
       </section>
       <section class="card-box lab-section">
         <div class="card-hdr"><div><div class="lab-step">05</div><div class="card-title">Histórico de aprendizaje</div></div></div>
-        <div id="snapshotStatus" class="snapshot-status">Consultando snapshots...</div>
-        <div class="insight"><span class="ico">◉</span>Los snapshots se guardan por publicación y por día. La predicción mejorará cuando existan observaciones comparables a 24 h, 72 h y 7 días.</div>
+        <div id="snapshotStatus" aria-live="polite">Consultando snapshots...</div>
       </section>
     </div>`;
 
@@ -203,16 +202,17 @@ function buildBenchmark(data,draft,goalId=draft.primaryGoal){
 
 async function generateLabPacket(){
   saveLabDraft();
-  const data=cache[currentPage.id],draft=getLabDraft(currentPage.id),persona=getPagePersonas(currentPage.id).find(p=>p.id===draft.personaId);
+  const page=currentPage,data=cache[page.id],draft=getLabDraft(page.id),persona=getPagePersonas(page.id).find(p=>p.id===draft.personaId);
   if(!persona)return alert('Guarda o selecciona un buyer persona antes de generar el paquete.');
   if(!draft.topic&&!draft.message)return alert('Escribe al menos el tema o la descripción de la pieza.');
-  const bench=buildBenchmark(data,draft),secondaryBench=draft.secondaryGoal?buildBenchmark(data,draft,draft.secondaryGoal):null,snaps=await getPostSnapshots(currentPage.id).catch(()=>[]);
+  const bench=buildBenchmark(data,draft),secondaryBench=draft.secondaryGoal?buildBenchmark(data,draft,draft.secondaryGoal):null;
   const goal=GOALS[draft.primaryGoal],secondary=GOALS[draft.secondaryGoal];
   const topLines=bench.top.length?bench.top.map((p,i)=>`${i+1}. ${p.date} | ${p.format} | ${goal.label}: ${p.value}\n   Hook: ${p.hook}\n   ${p.text}`).join('\n'):'Sin publicaciones comparables con valor mayor a cero.';
   const bestSlot=bestHistoricalSlot(data.posts,bench.platform,surfaceFormat(draft.surface));
   const confidence=bench.sample<5?'baja':bench.sample<15?'media':'alta';
+  const maturation=await getPostSnapshots(page.id).then(rows=>formatSnapshotMaturation(summarizeSnapshotMaturation(rows))).catch(()=>SNAPSHOT_READ_ERROR);
   const packet=`=== LABORATORIO DE CONTENIDO — SOCIAL DASHBOARD ===
-Cliente: ${currentPage.name}
+Cliente: ${page.name}
 Etapa analizada: ${draft.stage}
 Distribución: ${draft.distribution==='paid'?'PAGADA':'ORGÁNICA'}
 Red / superficie: ${bench.platform} / ${draft.surface}
@@ -251,10 +251,12 @@ Confianza por tamaño de muestra: ${confidence.toUpperCase()} (${bench.sample<5?
 Benchmark principal · ${goal.label}: ${bench.mean}${bench.availabilityNote?` · ${bench.availabilityNote}`:''}
 ${secondaryBench?`Benchmark secundario · ${secondary.label}: ${secondaryBench.mean}${secondaryBench.availabilityNote?` · ${secondaryBench.availabilityNote}`:''}`:'Benchmark secundario: no solicitado'}
 Mejor día y hora históricos para ${bench.platform} + ${bench.format}: ${bestSlot?`${DAYS[bestSlot.day]} ${String(bestSlot.hour).padStart(2,'0')}:00 (${bestSlot.value} engagement acumulado)`:'Sin datos suficientes'}
-Snapshots individuales disponibles: ${snaps.length}
 
 Top comparables por ${goal.label}:
 ${topLines}
+
+--- MADURACIÓN OBSERVADA EN ESTA CUENTA ---
+${maturation}
 
 --- TAREA PARA CODEX ---
 Analiza esta pieza como estratega de social media. Separa claramente:
@@ -296,11 +298,113 @@ function saveOutcome(postId,button){
   if(button){button.closest('tr')?.classList.add('outcome-saved');const status=button.closest('tr')?.querySelector('.outcome-status');if(status)status.textContent='✓';button.textContent='✓ Guardado';setTimeout(()=>button.textContent='Actualizar',1200);}
 }
 
+const SNAPSHOT_WINDOWS=[
+  {label:'≤24 h',maxHours:24},
+  {label:'>24–72 h',maxHours:72},
+  {label:'>72 h–7 días',maxHours:168},
+  {label:'>7 días',maxHours:Infinity}
+];
+const SNAPSHOT_METRICS={engagement:'Engagement',reach:'Alcance registrado',views:'Reproducciones'};
+const SNAPSHOT_METHOD='Incluye todas las redes, formatos y distribuciones de la cuenta. Cada publicación aporta su última captura en cada ventana. El engagement suma likes, comentarios y compartidos. El alcance registrado puede incluir impresiones o vistas. Para alcance y reproducciones, los ceros guardados se omiten porque pueden significar que faltó la métrica.';
+const SNAPSHOT_GROWTH_METHOD='La variación promedia el cambio porcentual de cada publicación con datos en ambas ventanas y base mayor a cero. Las bases pueden cambiar por métrica y ventana.';
+const SNAPSHOT_NO_PAIRS='Aún faltan observaciones comparables de una misma publicación en distintas ventanas con base mayor a cero.';
+const SNAPSHOT_READ_ERROR='El navegador no permitió consultar el histórico individual.';
+
+function snapshotAgeHours(row,capturedAt){
+  const createdAt=Date.parse(row.postCreatedAt);
+  return Number.isFinite(createdAt)?(capturedAt-createdAt)/3600000:row.ageHours;
+}
+
+function snapshotMetricValues(row){
+  const interactions=[row.likes,row.comments,row.shares].filter(value=>Number.isFinite(value)&&value>=0);
+  return {
+    engagement:interactions.length?interactions.reduce((total,value)=>total+value,0):null,
+    reach:Number.isFinite(row.reach)&&row.reach>0?row.reach:null,
+    views:Number.isFinite(row.views)&&row.views>0?row.views:null
+  };
+}
+
+function summarizeSnapshotMaturation(rows){
+  const byPost=new Map();
+  let observations=0;
+  for(const row of rows){
+    if(!row?.postId) continue;
+    const capturedAt=Date.parse(row.capturedAt),age=snapshotAgeHours(row,capturedAt);
+    if(!Number.isFinite(capturedAt)||!Number.isFinite(age)||age<0) continue;
+    const index=SNAPSHOT_WINDOWS.findIndex(window=>age<=window.maxHours);
+    const key=JSON.stringify([row.pageId??'',String(row.postId)]);
+    if(!byPost.has(key)) byPost.set(key,[]);
+    const samples=byPost.get(key);
+    if(!samples[index]||capturedAt>samples[index].capturedAt) samples[index]={capturedAt,values:snapshotMetricValues(row)};
+    observations++;
+  }
+
+  const posts=[...byPost.values()],metrics=Object.keys(SNAPSHOT_METRICS);
+  const summarizeMetrics=valuesForMetric=>Object.fromEntries(metrics.map(metric=>{
+    const values=valuesForMetric(metric);
+    return [metric,{count:values.length,mean:values.length?avg(values):null}];
+  }));
+  const windows=SNAPSHOT_WINDOWS.map(({label},index)=>{
+    const samples=posts.flatMap(post=>post[index]?[post[index].values]:[]);
+    const averages=summarizeMetrics(metric=>samples.map(sample=>sample[metric]).filter(value=>value!==null));
+    return {label,count:samples.length,averages};
+  });
+  const growth=[];
+  for(let from=0;from<windows.length;from++){
+    for(let to=from+1;to<windows.length;to++){
+      const changes=summarizeMetrics(metric=>posts.flatMap(post=>{
+        const before=post[from]?.values[metric],after=post[to]?.values[metric];
+        return before>0&&after!=null?[(after-before)/before*100]:[];
+      }));
+      if(Object.values(changes).some(metric=>metric.count)){
+        growth.push({label:`${windows[from].label} → ${windows[to].label}`,changes});
+      }
+    }
+  }
+  return {observations,posts:posts.length,windows,growth};
+}
+
+function snapshotMeasureLabel({mean,count},percent=false){
+  if(mean===null) return '—';
+  const value=Number(mean.toFixed(1));
+  return `${percent&&value>0?'+':''}${value}${percent?'%':''} (n=${count})`;
+}
+
+function formatSnapshotMaturation(summary){
+  const metrics=Object.entries(SNAPSHOT_METRICS);
+  const lines=summary.windows.map(window=>`${window.label} | ${window.count} publicaciones | ${metrics.map(([key,label])=>`${label}: ${snapshotMeasureLabel(window.averages[key])}`).join(' | ')}`);
+  const growth=summary.growth.map(({label,changes})=>`${label} | ${metrics.map(([key,name])=>`${name}: ${snapshotMeasureLabel(changes[key],true)}`).join(' | ')}`);
+  return [
+    `${summary.observations} capturas válidas · ${summary.posts} publicaciones`,
+    SNAPSHOT_METHOD,
+    'Promedios por edad desde la publicación',
+    ...lines,
+    'Variación entre ventanas',
+    ...(growth.length?[...growth,SNAPSHOT_GROWTH_METHOD,'Las transiciones omitidas y los valores «—» carecen de observaciones comparables.']: [SNAPSHOT_NO_PAIRS]),
+    'Muestra descriptiva del historial guardado, sin proyección de resultados.'
+  ].join('\n');
+}
+
+function snapshotMaturationTable(caption,headings,rows,metricLabel){
+  return `<div class="tbl-wrap snapshot-table" tabindex="0" role="region" aria-label="${caption}"><table>
+    <caption>${caption}</caption>
+    <thead><tr>${[...headings,...Object.values(SNAPSHOT_METRICS)].map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(({label,count,metrics})=>`<tr><th scope="row">${label}</th>${count===undefined?'':`<td>${count}</td>`}${Object.keys(SNAPSHOT_METRICS).map(key=>`<td>${metricLabel(metrics[key])}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
 async function updateSnapshotStatus(pageId){
   const el=document.getElementById('snapshotStatus');if(!el)return;
-  try{const rows=await getPostSnapshots(pageId),posts=new Set(rows.map(r=>r.postId)),days=new Set(rows.map(r=>r.capturedAt.slice(0,10)));
-    el.innerHTML=`<div class="snapshot-number">${rows.length}</div><div><strong>puntos históricos</strong><br>${posts.size} publicaciones · ${days.size} días observados</div>`;
-  }catch{el.textContent='El navegador no permitió consultar el histórico individual.';}
+  try{
+    const summary=summarizeSnapshotMaturation(await getPostSnapshots(pageId));
+    const averages=summary.windows.map(({label,count,averages})=>({label,count,metrics:averages}));
+    const growth=summary.growth.map(({label,changes})=>({label,metrics:changes}));
+    el.innerHTML=`<div class="snapshot-status"><div class="snapshot-number">${summary.observations}</div><div><strong>Capturas válidas</strong><br>${summary.posts} publicaciones</div></div>
+      ${snapshotMaturationTable('Promedios por edad de la publicación',['Edad','Posts'],averages,snapshotMeasureLabel)}
+      <p class="lab-help">${SNAPSHOT_METHOD}</p>
+      ${growth.length?snapshotMaturationTable('Variación entre ventanas',['Edad'],growth,measure=>snapshotMeasureLabel(measure,true)) : ''}
+      <p class="lab-help">${growth.length?SNAPSHOT_GROWTH_METHOD+' Las transiciones omitidas y los valores «—» carecen de observaciones comparables.':SNAPSHOT_NO_PAIRS}</p>`;
+  }catch{el.textContent=SNAPSHOT_READ_ERROR;}
 }
 
 function openReportModal(title,description,text){

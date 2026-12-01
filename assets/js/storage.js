@@ -1,5 +1,5 @@
 // Históricos ligeros de página permanecen en localStorage para las gráficas existentes.
-function recordSnapshot(pageId,fans,igFans,posts){
+function recordSnapshot(pageId,fans,igFans,posts,observedPosts){
   // Compatibilidad con llamadas antiguas recordSnapshot(pageId,fans,posts).
   if(Array.isArray(igFans)&&posts===undefined){posts=igFans;igFans=undefined;}
   posts=posts||[];
@@ -17,7 +17,8 @@ function recordSnapshot(pageId,fans,igFans,posts){
   // Conserva algo más de un año para poder consultar la tendencia anual completa.
   if(arr.length>400) LS.snaps[pageId]=arr.slice(-400);
   LS.save();
-  recordPostSnapshots(pageId,posts).catch(e=>console.warn('No se guardaron snapshots por post:',e));
+  // Las métricas leídas de la caché no son una nueva observación de la publicación.
+  recordPostSnapshots(pageId,observedPosts??posts).catch(e=>console.warn('No se guardaron snapshots por post:',e));
 }
 
 // Los snapshots por publicación pueden crecer bastante: IndexedDB evita saturar localStorage.
@@ -53,7 +54,7 @@ async function savePageDataCache(pageId,data){
   const tx=db.transaction(PAGE_CACHE_STORE,'readwrite');
   tx.objectStore(PAGE_CACHE_STORE).put({
     pageId:String(pageId),savedAt:Date.now(),
-    data:{posts:data.posts,fans:data.fans||0,igFans:data.igFans||0,hasIG:!!data.hasIG,debug:data.debug||{fb:[],fbVideo:[],igPhoto:[],igVideo:[]},followerHistory:data.followerHistory||{fb:[],ig:[],year:new Date().getFullYear(),loaded:false},completeWindow:!data.paging?.fb&&!data.paging?.ig,loadedMonths:loadedMonthCount(data),allHistoryLoaded:!!data.allHistoryLoaded}
+    data:{posts:data.posts,fans:data.fans||0,fbFollowers:data.fbFollowers??null,igFans:data.igFans??null,hasIG:!!data.hasIG,debug:data.debug||{fb:[],fbVideo:[],igPhoto:[],igVideo:[]},followerHistory:data.followerHistory||{fb:[],ig:[],year:new Date().getFullYear(),loaded:false},completeWindow:!data.paging?.fb&&!data.paging?.ig,loadedMonths:loadedMonthCount(data),allHistoryLoaded:!!data.allHistoryLoaded}
   });
   await transactionDone(tx); db.close();
 }
@@ -67,6 +68,8 @@ async function getPageDataCache(pageId){
   await done; db.close();
   if(!record||Date.now()-record.savedAt>PAGE_CACHE_TTL_MS) return null;
   const data=record.data;
+  // Antes de guardar fbFollowers, el cero de Instagram también representaba datos ausentes.
+  if(!Object.hasOwn(data,'fbFollowers')&&data.igFans===0) data.igFans=null;
   const keepExtended=Number(data.loadedMonths)>4||data.allHistoryLoaded;
   data.posts=(keepExtended?(data.posts||[]):filterRecentPosts(data.posts||[])).map(p=>({...p,_dt:new Date(p.created_time),_paid:!!LS.paid[p.id]}));
   return {...data,paging:{fb:null,ig:null},loadedMonths:Math.max(4,Number(data.loadedMonths)||4),allHistoryLoaded:!!data.allHistoryLoaded,loadingMore:false,fromCache:true,cachedAt:record.savedAt};

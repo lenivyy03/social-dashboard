@@ -148,7 +148,7 @@ async function loadPageData(pageId,onProgress){
   try{
     const saved=await getPageDataCache(pageId);
     if(saved){
-      cache[pageId]=saved; recordSnapshot(pageId,saved.fans,saved.hasIG&&saved.igFans>0?saved.igFans:undefined,saved.posts); onProgress?.('cache');
+      cache[pageId]=saved; recordSnapshot(pageId,saved.fans,saved.igFans??undefined,saved.posts,[]); onProgress?.('cache');
       // Si ya cubre toda la ventana, dos horas de caché bastan. Si aún había
       // paginación, se muestra al instante y se actualiza en segundo plano.
       if(saved.completeWindow&&saved.followerHistory?.loaded) return;
@@ -179,10 +179,10 @@ async function loadPageData(pageId,onProgress){
   const igRaw=(mr.data||[]).map(igMediaToPost);
   const igPosts=filterRecentPosts(igRaw);
   const posts=prepareLoadedPosts(filterRecentPosts([...fbPosts,...igPosts]));
-  const fans=pi.fan_count||pi.followers_count||0,igFans=ii.followers_count||0;
+  const fans=pi.fan_count||pi.followers_count||0,fbFollowers=pi.followers_count??null,igFans=ii.followers_count??null;
   const fbNext=shouldContinueRecentPaging(fbRaw)?(pr.paging?.next||null):null;
   const igNext=shouldContinueRecentPaging(igRaw)?(mr.paging?.next||null):null;
-  cache[pageId]={posts,fans,igFans,hasIG:!!igId,debug,followerHistory:{fb:[],fbByYear:{},ig:{rows:[],windowDays:30,year:followerYear},year:followerYear,loaded:false},paging:{fb:fbNext,ig:igNext},loadedMonths:4,allHistoryLoaded:false,loadingMore:false,metricsLoading:true,fromCache:false};
+  cache[pageId]={posts,fans,fbFollowers,igFans,hasIG:!!igId,debug,followerHistory:{fb:[],fbByYear:{},ig:{rows:[],windowDays:30,year:followerYear},year:followerYear,loaded:false},paging:{fb:fbNext,ig:igNext},loadedMonths:4,allHistoryLoaded:false,loadingMore:false,metricsLoading:true,fromCache:false};
   onProgress?.('base');
 
   // Si la ventana de 4 meses excede 50 publicaciones, completa el resto en segundo plano.
@@ -219,7 +219,7 @@ async function loadPageData(pageId,onProgress){
   // Diferencias de 1+ día siguen pidiendo confirmación manual en "Vincular piezas".
   autoLinkSameDay(fbPosts,igPosts);
 
-  recordSnapshot(pageId,fans,igId&&ii.followers_count!==undefined?igFans:undefined,cache[pageId].posts);
+  recordSnapshot(pageId,fans,igFans??undefined,cache[pageId].posts);
   savePageDataCache(pageId,cache[pageId]).catch(e=>console.warn('No se guardó la caché:',e.message));
 }
 
@@ -359,7 +359,7 @@ async function loadMorePosts(pageId,rangeChoice='1'){
     data.loadedMonths=loadAll?loadedHistoryMonthSpan(data.posts):loadedMonthCount(data)+months;
     if(loadAll){data.allHistoryLoaded=true;data.paging={fb:null,ig:null};}
     autoLinkSameDay(data.posts.filter(p=>p._plat==='FB'),data.posts.filter(p=>p._plat==='IG'));
-    recordSnapshot(pageId,data.fans,data.hasIG&&data.igFans>0?data.igFans:undefined,data.posts);
+    recordSnapshot(pageId,data.fans,data.igFans??undefined,data.posts,[...newFb,...newIg]);
     savePageDataCache(pageId,data).catch(e=>console.warn('No se guardó la caché:',e.message));
   }catch(e){ alert('No se pudo cargar el periodo histórico: '+e.message); }
   data.loadingMore=false;
