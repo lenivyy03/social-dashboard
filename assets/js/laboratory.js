@@ -324,10 +324,10 @@ function snapshotMetricValues(row){
   };
 }
 
-function summarizeSnapshotMaturation(rows){
+function summarizeSnapshotMaturation(rows=[]){
   const byPost=new Map();
   let observations=0;
-  for(const row of rows){
+  for(const row of (rows||[])){
     if(!row?.postId) continue;
     const capturedAt=Date.parse(row.capturedAt),age=snapshotAgeHours(row,capturedAt);
     if(!Number.isFinite(capturedAt)||!Number.isFinite(age)||age<0) continue;
@@ -396,7 +396,9 @@ function snapshotMaturationTable(caption,headings,rows,metricLabel){
 async function updateSnapshotStatus(pageId){
   const el=document.getElementById('snapshotStatus');if(!el)return;
   try{
-    const summary=summarizeSnapshotMaturation(await getPostSnapshots(pageId));
+    const rows=await getPostSnapshots(pageId);
+    if(currentPage?.id!==pageId||document.getElementById('snapshotStatus')!==el) return;
+    const summary=summarizeSnapshotMaturation(rows);
     const averages=summary.windows.map(({label,count,averages})=>({label,count,metrics:averages}));
     const growth=summary.growth.map(({label,changes})=>({label,metrics:changes}));
     el.innerHTML=`<div class="snapshot-status"><div class="snapshot-number">${summary.observations}</div><div><strong>Capturas válidas</strong><br>${summary.posts} publicaciones</div></div>
@@ -404,7 +406,9 @@ async function updateSnapshotStatus(pageId){
       <p class="lab-help">${SNAPSHOT_METHOD}</p>
       ${growth.length?snapshotMaturationTable('Variación entre ventanas',['Edad'],growth,measure=>snapshotMeasureLabel(measure,true)) : ''}
       <p class="lab-help">${growth.length?SNAPSHOT_GROWTH_METHOD+' Las transiciones omitidas y los valores «—» carecen de observaciones comparables.':SNAPSHOT_NO_PAIRS}</p>`;
-  }catch{el.textContent=SNAPSHOT_READ_ERROR;}
+  }catch{
+    if(currentPage?.id===pageId&&document.getElementById('snapshotStatus')===el) el.textContent=SNAPSHOT_READ_ERROR;
+  }
 }
 
 function openReportModal(title,description,text){

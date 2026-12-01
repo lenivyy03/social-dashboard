@@ -97,5 +97,12 @@ assert.equal(summarize([]).posts,0);
   await run('generateLabPacket()');
   assert.match(status.textContent,/El navegador no permitió consultar el histórico/);
   assert.match(context.packet,/El navegador no permitió consultar el histórico/);
+
+  // Race guard: cambiar de página durante la lectura no debe sobreescribir la vista activa
+  status.innerHTML='vista nueva';
+  run("getPostSnapshots=async()=>{currentPage={id:'page-2',name:'Otra'};return rows;};");
+  await run("updateSnapshotStatus('page-1')");
+  assert.equal(status.innerHTML,'vista nueva','No debe sobreescribir snapshots si el usuario cambió de página');
+  assert.equal(summarize(null).posts,0,'Debe tolerar entrada nula sin fallar');
   console.log('Snapshot maturation test OK: edades, bases pareadas, vista y paquete.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

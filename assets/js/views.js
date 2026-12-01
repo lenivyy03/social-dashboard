@@ -640,7 +640,7 @@ function summarizePageComparison(posts,followers){
 
 async function loadPageComparison(page){
   const data=cache[page.id],igId=page.instagram_business_account?.id;
-  const fbFollowers=data?.fbFollowers??page.followers_count??null;
+  const fbFollowers=data?.fbFollowers??page.followers_count??(data?.fans>0?data.fans:(page.fan_count>0?page.fan_count:null));
   if(data){
     const fb=data.posts.filter(post=>post._plat==='FB').slice(0,COMPARE_POST_LIMIT);
     const ig=data.posts.filter(post=>post._plat==='IG').slice(0,COMPARE_POST_LIMIT);
@@ -693,7 +693,15 @@ async function showCompare(){
   grid.querySelectorAll('.cmp-card').forEach(card=>card.addEventListener('click',()=>selectPage(card.dataset.pageId)));
   const c2=document.getElementById('cmpBars');
   const chartRows=results.filter(result=>result.avgEng!==null);
-  if(!chartRows.length){c2.replaceWith('Sin publicaciones disponibles para graficar.');return;}
+  if(!chartRows.length){
+    if(typeof document.createElement==='function'){
+      const empty=document.createElement('div');
+      empty.className='empty-panel';
+      empty.textContent='Sin publicaciones disponibles para graficar.';
+      c2.replaceWith(empty);
+    }else c2.replaceWith('Sin publicaciones disponibles para graficar.');
+    return;
+  }
   const W=Math.max(220,(c2.parentElement?.clientWidth||320)-36),H=200; setupCanvas(c2,W,H);
   barChartLabeled(c2.getContext('2d'),W,H,chartRows.map(result=>result.avgEng),chartRows.map(result=>result.page.name.slice(0,12)),'#111111');
 }

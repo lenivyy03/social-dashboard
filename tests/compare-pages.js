@@ -119,5 +119,12 @@ const plain=value=>JSON.parse(JSON.stringify(value));
   run("pending['/empty/posts'].resolve({data:[]});");
   await stale;
   assert.equal(abandoned.innerHTML,'','No escribe en el comparador después de salir de la vista');
+
+  // Fallback a fan_count si Meta no devuelve followers_count
+  const fanOnly=run("loadPageComparison({id:'fan-only',name:'Solo Fans',fan_count:320})");
+  run("pending['/fan-only/posts'].resolve({data:[{likes:{summary:{total_count:16}}}]});");
+  const fanOnlySummary=await fanOnly;
+  assert.equal(fanOnlySummary.followers.FB,320,'Debe usar fan_count cuando followers_count no está disponible');
+  assert.equal(fanOnlySummary.er,5,'Debe calcular ER estimado con fan_count como respaldo');
   console.log('Compare pages test OK: caché, consultas paralelas, ER, fallas parciales y navegación.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
