@@ -19,7 +19,7 @@ for(const file of ['assets/js/state.js','assets/js/utils.js','assets/js/meta-api
 (async()=>{
   vm.runInContext(`
     pages=[{id:'page-1',name:'Cliente'}];
-    const range=olderMonthRange(4);
+    const range=olderPeriodRange(4,3);
     globalThis.__since=Math.floor(range.start.getTime()/1000);
     globalThis.__until=Math.floor(range.end.getTime()/1000);
     globalThis.__monthDate=new Date(range.start.getFullYear(),range.start.getMonth(),10,12).toISOString();
@@ -31,10 +31,15 @@ for(const file of ['assets/js/state.js','assets/js/utils.js','assets/js/meta-api
     renderView=()=>{};autoLinkSameDay=()=>{};recordSnapshot=()=>{};savePageDataCache=async()=>{};
   `,context);
 
-  await vm.runInContext(`loadMorePosts('page-1')`,context);
-  assert.equal(vm.runInContext("cache['page-1'].loadedMonths",context),5);
+  await vm.runInContext(`loadMorePosts('page-1','3')`,context);
+  assert.equal(vm.runInContext("cache['page-1'].loadedMonths",context),7);
   assert.equal(vm.runInContext("cache['page-1'].posts[0].id",context),'older-fb');
   assert.match(context.__paths[0],new RegExp(`since=${context.__since}`));
   assert.match(context.__paths[0],new RegExp(`until=${context.__until}`));
-  console.log('Older month test OK: agrega exactamente un mes y amplía la ventana.');
+  vm.runInContext(`__paths=[];`,context);
+  await vm.runInContext(`loadMorePosts('page-1','all')`,context);
+  assert.equal(vm.runInContext("cache['page-1'].allHistoryLoaded",context),true);
+  assert(!context.__paths[0].includes('since='),'Todo el historial no debe limitarse por fecha inicial');
+  assert(!context.__paths[0].includes('until='),'Todo el historial debe recorrer la paginación disponible');
+  console.log('History range test OK: carga rangos de meses o todo el historial.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

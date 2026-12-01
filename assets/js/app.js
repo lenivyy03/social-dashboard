@@ -71,10 +71,28 @@ function renderMonthDropdown(data){
 }
 function setMonthFilter(v){ monthFilter=v||null; renderView(); }
 
+function historyRangeLabel(value){return {1:'1 mes',3:'3 meses',6:'6 meses',12:'1 año',24:'2 años',all:'todo el historial'}[String(value)]||'1 mes';}
+function loadSelectedHistory(pageId){
+  const range=document.getElementById('historyRangeSelect')?.value||'1';
+  loadMorePosts(pageId,range);
+}
 function renderLoadMoreBtn(data){
   const nextMonth=olderMonthRange(loadedMonthCount(data)).key;
-  if(data.loadingMore) return `<button class="ctrl-btn" disabled style="opacity:.5;cursor:default">⏳ Cargando ${monthLabel(nextMonth)}...</button>`;
-  return `<button class="ctrl-btn load-older-btn" onclick="loadMorePosts('${currentPage.id}')">⏬ Cargar mes anterior · ${monthLabel(nextMonth)}</button>`;
+  if(data.allHistoryLoaded)return `<button class="ctrl-btn" disabled style="opacity:.65;cursor:default">✓ Todo el historial disponible ya está cargado</button>`;
+  if(data.loadingMore)return `<button class="ctrl-btn" disabled style="opacity:.5;cursor:default">⏳ Cargando ${historyRangeLabel(data.loadingMoreSelection)}...</button>`;
+  return `<div class="controls">
+    <label class="period-control"><span>⏬ Cargar historial desde ${monthLabel(nextMonth)}</span>
+      <select class="period-select" id="historyRangeSelect">
+        <option value="1">1 mes anterior</option>
+        <option value="3">3 meses anteriores</option>
+        <option value="6">6 meses anteriores</option>
+        <option value="12">1 año anterior</option>
+        <option value="24">2 años anteriores</option>
+        <option value="all">Todo el historial disponible</option>
+      </select>
+    </label>
+    <button class="ctrl-btn load-older-btn" onclick="loadSelectedHistory('${currentPage.id}')">Cargar periodo</button>
+  </div>`;
 }
 
 // ── Shell with view tabs ──

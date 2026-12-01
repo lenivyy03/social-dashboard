@@ -39,6 +39,7 @@ assert.equal(vm.runInContext("COMPARE_CHART_METRICS.comments.key",context),'_com
 assert.equal(vm.runInContext("compareChartOrder",context),'chronological');
 assert.equal(vm.runInContext("loadedPeriodLabel({})",context),'Últimos 4 meses');
 assert.equal(vm.runInContext("loadedPeriodLabel({loadedMonths:7})",context),'Últimos 7 meses');
+assert.equal(vm.runInContext("loadedPeriodLabel({loadedMonths:24,allHistoryLoaded:true})",context),'Todo el historial');
 assert.equal(vm.runInContext("blankPersona().name",context),'Nuevo buyer persona');
 assert.match(html,/xlsx-js-style@1\.2\.0/,'La exportación debe cargar la versión de Excel con estilos');
 
@@ -47,6 +48,8 @@ const viewSource=fs.readFileSync(path.join(root,'assets/js/views.js'),'utf8');
 const reportSource=fs.readFileSync(path.join(root,'assets/js/reports.js'),'utf8');
 const storageSource=fs.readFileSync(path.join(root,'assets/js/storage.js'),'utf8');
 assert.match(appSource,/function renderMonthDropdown/);
+assert.match(appSource,/Todo el historial disponible/);
+assert.match(appSource,/function loadSelectedHistory/);
 assert.doesNotMatch(appSource,/function toggleMonth/);
 assert.match(viewSource,/function monthComparisonPanel/);
 assert.match(viewSource,/function growthYearControl/);
@@ -59,6 +62,7 @@ assert.match(storageSource,/PAGE_CACHE_TTL_MS=2\*60\*60\*1000/);
 assert.match(storageSource,/PAGE_CACHE_STORE='pageCache'/);
 assert.match(fs.readFileSync(path.join(root,'assets/js/meta-api.js'),'utf8'),/Promise\.all\(\[facebookBase,instagramBase\]\)/);
 assert.match(fs.readFileSync(path.join(root,'assets/js/meta-api.js'),'utf8'),/METRIC_SUPPORT_TTL_MS=24\*60\*60\*1000/);
+assert.equal(vm.runInContext("olderPeriodRange(4,3,new Date('2026-07-16T12:00:00')).key",context),'2026-01');
 assert.equal(vm.runInContext("recentPostsCutoff(new Date('2026-07-16T12:00:00')).toISOString().slice(0,10)",context),'2026-04-01');
 assert.equal(vm.runInContext("filterRecentPosts([{created_time:'2026-03-31T23:59:59'},{created_time:'2026-04-01T08:00:00Z'}],new Date('2026-07-16T12:00:00')).length",context),1);
 assert.equal(vm.runInContext("shouldContinueRecentPaging([{created_time:'2026-04-02T00:00:00'}],new Date('2026-07-16T12:00:00'))",context),true);
