@@ -6,7 +6,9 @@ const PUBLISHER_STATES={
 };
 const PUBLISHER_QUEUE_STATES=['draft','scheduled','processing','published','partial','failed','cancelled'];
 const PUBLISHER_NETWORKS={fb:'Facebook',ig:'Instagram'};
-const PUBLISHER_MEDIA_LIMIT=100*1024*1024;
+const PUBLISHER_MEDIA_LIMIT=300*1024*1024;
+const PUBLISHER_SINGLE_UPLOAD_LIMIT=50*1024*1024;
+const PUBLISHER_MULTIPART_CHUNK=25*1024*1024;
 const PUBLISHER_MEDIA_TTL=35*24*60*60*1000;
 let publisherView=null;
 
@@ -51,7 +53,7 @@ function viewProgramador(){
             <div class="form-field"><label for="publisherFormat">Formato</label><select id="publisherFormat" name="format">${Object.entries(PUBLISHER_FORMATS).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></div>
             <div class="form-field"><label for="publisherDate">Fecha y hora · Hermosillo</label><input id="publisherDate" name="date" type="datetime-local" required></div>
             <div class="form-field span-2"><label for="publisherCaption">Texto de la publicación</label><textarea id="publisherCaption" name="caption" rows="4"></textarea></div>
-            <div class="form-field"><label for="publisherFiles">Archivos</label><input id="publisherFiles" name="mediaFiles" type="file" accept="image/*,video/*" multiple><small>Hasta 100 MB por archivo. Programa las subidas con menos de 35 días de anticipación.</small></div>
+            <div class="form-field"><label for="publisherFiles">Archivos</label><input id="publisherFiles" name="mediaFiles" type="file" accept="image/*,video/*" multiple><small>Hasta 300 MB por archivo (subida automática por partes >50 MB). Programa con menos de 35 días de anticipación.</small></div>
             <div class="form-field"><label for="publisherUrls">URLs HTTPS</label><textarea id="publisherUrls" name="mediaUrls" rows="2" spellcheck="false"></textarea><small>Una URL pública por línea. Se añadirá después de los archivos.</small></div>
           </div>
           <label class="check-row"><input type="checkbox" name="autoPublish" checked> Autopublicación directa</label>
@@ -120,12 +122,13 @@ function publisherOrigin(value){
   return url.origin;
 }
 
-async function publisherRequest(config,path,{method='GET',json,form}={}){
+async function publisherRequest(config,path,{method='GET',json,form,body,contentType}={}){
   const headers={};
   if(path.startsWith('/api/')) headers.Authorization=`Bearer ${config.apiKey}`;
   if(json!==undefined) headers['Content-Type']='application/json';
+  else if(contentType) headers['Content-Type']=contentType;
   const response=await fetch(`${publisherOrigin(config.url)}${path}`,{
-    method,headers,body:form??(json===undefined?undefined:JSON.stringify(json)),redirect:'error'
+    method,headers,body:body??form??(json===undefined?undefined:JSON.stringify(json)),redirect:'error'
   });
   const payload=await response.json().catch(()=>null);
   if(!response.ok||!payload||payload.error){
@@ -258,7 +261,7 @@ function readPublisherPost(view){
   const imageOnly=mediaType==='image'||(mediaType==='carousel'&&platforms.includes('fb'));
   const mediaPattern=imageOnly?/^image\//:mediaType==='carousel'?/^(image|video)\//:/^video\//;
   for(const file of files){
-    if(!file.size||file.size>PUBLISHER_MEDIA_LIMIT) throw new Error('Cada archivo debe tener un tamaño mayor que cero y de hasta 100 MB.');
+    if(!file.size||file.size>PUBLISHER_MEDIA_LIMIT) throw new Error('Cada archivo debe tener un tamaño mayor que cero y de hasta 300 MB.');
     if(!mediaPattern.test(file.type)) throw new Error('El tipo de archivo no corresponde al formato. Facebook admite imágenes en carrusel.');
   }
   const post={
@@ -268,16 +271,52 @@ function readPublisherPost(view){
   return {post,files};
 }
 
+async function uploadPublisherFile(view,file){
+  if(file.size<=PUBLISHER_SINGLE_UPLOAD_LIMIT){
+    const form=new FormData();
+    form.append('file',file);
+    return publisherRequest(view.config,'/api/media',{method:'POST',form});
+  }
+  const started=await publisherRequest(view.config,'/api/media/multipart/start',{
+    method:'POST',
+    json:{filename:file.name,contentType:file.type||'video/mp4',sizeBytes:file.size}
+  });
+  const parts=[];
+  const totalParts=Math.ceil(file.size/PUBLISHER_MULTIPART_CHUNK);
+  try{
+    for(let partNumber=1;partNumber<=totalParts;partNumber++){
+      if(!publisherViewIsActive(view)){
+        await publisherRequest(view.config,`/api/media/multipart/abort?key=${encodeURIComponent(started.key)}&uploadId=${encodeURIComponent(started.uploadId)}`,{method:'DELETE'}).catch(()=>{});
+        return null;
+      }
+      setPublisherFeedback(view,view.postFeedback,`Subiendo ${file.name} (${partNumber}/${totalParts})…`);
+      const start=(partNumber-1)*PUBLISHER_MULTIPART_CHUNK;
+      const chunk=file.slice(start,Math.min(file.size,start+PUBLISHER_MULTIPART_CHUNK));
+      const uploaded=await publisherRequest(
+        view.config,
+        `/api/media/multipart/part?key=${encodeURIComponent(started.key)}&uploadId=${encodeURIComponent(started.uploadId)}&partNumber=${partNumber}`,
+        {method:'PUT',body:chunk,contentType:'application/octet-stream'}
+      );
+      parts.push({partNumber:uploaded.partNumber??partNumber,etag:uploaded.etag});
+    }
+    return await publisherRequest(view.config,'/api/media/multipart/complete',{
+      method:'POST',
+      json:{key:started.key,uploadId:started.uploadId,parts,contentType:file.type||'video/mp4',sizeBytes:file.size}
+    });
+  }catch(err){
+    await publisherRequest(view.config,`/api/media/multipart/abort?key=${encodeURIComponent(started.key)}&uploadId=${encodeURIComponent(started.uploadId)}`,{method:'DELETE'}).catch(()=>{});
+    throw err;
+  }
+}
+
 function schedulePublisherPost(view){
   if(view.postFields.disabled) return;
   return runPublisherTask(view,view.postFeedback,'Guardando publicación…',async()=>{
     const {post,files}=readPublisherPost(view);
     const uploadedUrls=[];
     for(const file of files){
-      const form=new FormData();
-      form.append('file',file);
-      const media=await publisherRequest(view.config,'/api/media',{method:'POST',form});
-      if(!publisherViewIsActive(view)) return;
+      const media=await uploadPublisherFile(view,file);
+      if(!media||!publisherViewIsActive(view)) return;
       uploadedUrls.push(media.url);
       post.r2Keys.push(media.key);
     }

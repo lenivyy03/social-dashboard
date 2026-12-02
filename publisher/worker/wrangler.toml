@@ -13,7 +13,7 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "social-dashboard-publisher"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "25abd72d-392a-47fd-a399-6aa6900331e0"
 
 [[r2_buckets]]
 binding = "MEDIA_BUCKET"

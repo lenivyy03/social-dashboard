@@ -174,22 +174,68 @@ export function createPublisherClient(config = {}) {
     return data;
   }
 
+  const singleUploadLimit = Number(config.singleUploadLimit || 50 * 1024 * 1024);
+  const multipartChunkSize = Number(config.multipartChunkSize || 25 * 1024 * 1024);
+
   async function uploadLocalFile(filePath) {
     ensureConfig();
     const resolved = path.resolve(filePath);
     const bytes = await readFileImpl(resolved);
     const contentType = mimeTypeFromPath(resolved);
+    const filename = path.basename(resolved);
     if (!/^(image|video)\//i.test(contentType)) {
-      throw new Error(`Extensión no soportada para publicación: ${path.basename(resolved)}. Usa jpg, png, webp, mp4 o mov.`);
+      throw new Error(`Extensión no soportada para publicación: ${filename}. Usa jpg, png, webp, mp4 o mov.`);
     }
-    return request('/api/media', {
+    if (bytes.byteLength <= singleUploadLimit) {
+      return request('/api/media', {
+        method: 'POST',
+        headers: {
+          'Content-Type': contentType,
+          'X-Filename': filename
+        },
+        body: bytes
+      });
+    }
+    // Archivos >50 MB (hasta 300 MB): subida automática por partes a R2
+    const started = await request('/api/media/multipart/start', {
       method: 'POST',
-      headers: {
-        'Content-Type': contentType,
-        'X-Filename': path.basename(resolved)
-      },
-      body: bytes
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, contentType, sizeBytes: bytes.byteLength })
     });
+    const parts = [];
+    const totalParts = Math.ceil(bytes.byteLength / multipartChunkSize);
+    try {
+      for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+        const start = (partNumber - 1) * multipartChunkSize;
+        const chunk = bytes.subarray(start, Math.min(bytes.byteLength, start + multipartChunkSize));
+        const uploaded = await request(
+          `/api/media/multipart/part?key=${encodeURIComponent(started.key)}&uploadId=${encodeURIComponent(started.uploadId)}&partNumber=${partNumber}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: chunk
+          }
+        );
+        parts.push({ partNumber: uploaded.partNumber ?? partNumber, etag: uploaded.etag });
+      }
+      return await request('/api/media/multipart/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: started.key,
+          uploadId: started.uploadId,
+          parts,
+          contentType,
+          sizeBytes: bytes.byteLength
+        })
+      });
+    } catch (err) {
+      await request(
+        `/api/media/multipart/abort?key=${encodeURIComponent(started.key)}&uploadId=${encodeURIComponent(started.uploadId)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+      throw err;
+    }
   }
 
   async function callTool(name, args = {}) {

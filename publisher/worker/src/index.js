@@ -13,7 +13,8 @@ import {
   normalizeScheduledAt
 } from './scheduler.js';
 
-const MAX_MEDIA_BYTES = 100 * 1024 * 1024; // 100 MB (límite de subida directa en Worker)
+const MAX_MEDIA_BYTES = 100 * 1024 * 1024; // 100 MB para subida directa en una petición (límite Cloudflare Free)
+const MAX_MULTIPART_MEDIA_BYTES = 300 * 1024 * 1024; // 300 MB por partes (límite oficial de Instagram Reels)
 const DEFAULT_MEDIA_TTL_SEC = 35 * 24 * 60 * 60; // 35 días (se borra antes al publicarse)
 
 function corsHeaders(env, request) {
@@ -26,7 +27,7 @@ function corsHeaders(env, request) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Filename',
     'Access-Control-Max-Age': '86400'
   };
@@ -83,6 +84,91 @@ async function handleMediaServe(request, env, key) {
   headers.set('Cache-Control', 'private, max-age=3600');
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
   return new Response(object.body, { status: 200, headers });
+}
+
+async function handleMultipartStart(request, env) {
+  if (!env.MEDIA_BUCKET) {
+    return json({ error: 'R2 MEDIA_BUCKET no está configurado en wrangler.toml.' }, 500, env, request);
+  }
+  const body = await request.json();
+  const contentType = String(body.contentType || 'application/octet-stream').split(';')[0].trim();
+  const sizeBytes = Number(body.sizeBytes || 0);
+  const filename = sanitizeFilename(body.filename || 'video');
+  if (!/^(image|video)\//i.test(contentType)) {
+    return json({ error: `Tipo de archivo no soportado: ${contentType}. Usa imagen o video.` }, 400, env, request);
+  }
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_MULTIPART_MEDIA_BYTES) {
+    return json({ error: 'El tamaño del archivo debe ser mayor a 0 y máximo 300 MB.' }, 413, env, request);
+  }
+  const ext = filename.includes('.') ? '' : extensionForMime(contentType);
+  const key = `uploads/${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${filename}${ext}`;
+  const upload = await env.MEDIA_BUCKET.createMultipartUpload(key, {
+    httpMetadata: { contentType }
+  });
+  return json({ key, uploadId: upload.uploadId, contentType }, 201, env, request);
+}
+
+async function handleMultipartPart(request, env) {
+  if (!env.MEDIA_BUCKET) {
+    return json({ error: 'R2 MEDIA_BUCKET no está configurado en wrangler.toml.' }, 500, env, request);
+  }
+  const url = new URL(request.url);
+  const key = url.searchParams.get('key');
+  const uploadId = url.searchParams.get('uploadId');
+  const partNumber = Number(url.searchParams.get('partNumber'));
+  if (!key || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+    return json({ error: 'Faltan parámetros válidos: key, uploadId y partNumber.' }, 400, env, request);
+  }
+  const bytes = await request.arrayBuffer();
+  if (!bytes || bytes.byteLength === 0) {
+    return json({ error: 'La parte del archivo está vacía.' }, 400, env, request);
+  }
+  if (bytes.byteLength > MAX_MEDIA_BYTES) {
+    return json({ error: 'Cada parte debe pesar máximo 100 MB.' }, 413, env, request);
+  }
+  const upload = env.MEDIA_BUCKET.resumeMultipartUpload(key, uploadId);
+  const uploadedPart = await upload.uploadPart(partNumber, bytes);
+  return json({ partNumber: uploadedPart.partNumber ?? partNumber, etag: uploadedPart.etag }, 200, env, request);
+}
+
+async function handleMultipartComplete(request, env) {
+  if (!env.MEDIA_BUCKET) {
+    return json({ error: 'R2 MEDIA_BUCKET no está configurado en wrangler.toml.' }, 500, env, request);
+  }
+  const body = await request.json();
+  const { key, uploadId, parts, contentType = 'video/mp4', sizeBytes = 0 } = body || {};
+  if (!key || !uploadId || !Array.isArray(parts) || !parts.length) {
+    return json({ error: 'Faltan key, uploadId o parts para completar la subida.' }, 400, env, request);
+  }
+  const upload = env.MEDIA_BUCKET.resumeMultipartUpload(key, uploadId);
+  await upload.complete(parts.map(p => ({ partNumber: Number(p.partNumber), etag: String(p.etag) })));
+
+  const expiresAtUnix = Math.floor(Date.now() / 1000) + DEFAULT_MEDIA_TTL_SEC;
+  const sig = await signMediaKey(key, expiresAtUnix, env.TOKEN_ENCRYPTION_KEY || env.API_KEY);
+  const origin = new URL(request.url).origin;
+  const publicUrl = `${origin}/media/${encodeURIComponent(key)}?exp=${expiresAtUnix}&sig=${sig}`;
+
+  return json({
+    key,
+    url: publicUrl,
+    contentType,
+    sizeBytes: Number(sizeBytes) || 0,
+    expiresAt: new Date(expiresAtUnix * 1000).toISOString()
+  }, 201, env, request);
+}
+
+async function handleMultipartAbort(request, env) {
+  if (!env.MEDIA_BUCKET) return json({ ok: true }, 200, env, request);
+  const url = new URL(request.url);
+  const key = url.searchParams.get('key');
+  const uploadId = url.searchParams.get('uploadId');
+  if (key && uploadId) {
+    try {
+      const upload = env.MEDIA_BUCKET.resumeMultipartUpload(key, uploadId);
+      await upload.abort();
+    } catch { /* ya abortado o completado */ }
+  }
+  return json({ ok: true }, 200, env, request);
 }
 
 async function handleMediaUpload(request, env) {
@@ -385,6 +471,18 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
 
     if (pathname === '/api/media' && request.method === 'POST') {
       return await handleMediaUpload(request, env);
+    }
+    if (pathname === '/api/media/multipart/start' && request.method === 'POST') {
+      return await handleMultipartStart(request, env);
+    }
+    if (pathname === '/api/media/multipart/part' && request.method === 'PUT') {
+      return await handleMultipartPart(request, env);
+    }
+    if (pathname === '/api/media/multipart/complete' && request.method === 'POST') {
+      return await handleMultipartComplete(request, env);
+    }
+    if (pathname === '/api/media/multipart/abort' && request.method === 'DELETE') {
+      return await handleMultipartAbort(request, env);
     }
 
     if (pathname === '/api/posts' && request.method === 'GET') {

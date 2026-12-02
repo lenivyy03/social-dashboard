@@ -111,11 +111,41 @@ function createMockD1() {
 
 function createMockR2() {
   const store = new Map();
+  const multiparts = new Map();
   return {
     store,
     async put(key, body, meta = {}) {
       const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body);
       store.set(key, { body: bytes, size: bytes.byteLength, httpMetadata: meta.httpMetadata || {} });
+    },
+    async createMultipartUpload(key, meta = {}) {
+      const uploadId = `mp_${Date.now()}_${multiparts.size + 1}`;
+      multiparts.set(`${key}|${uploadId}`, { key, meta, parts: new Map() });
+      return { uploadId };
+    },
+    resumeMultipartUpload(key, uploadId) {
+      const state = multiparts.get(`${key}|${uploadId}`);
+      if (!state) throw new Error('Upload multiparte no encontrado');
+      return {
+        async uploadPart(partNumber, body) {
+          const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body);
+          const etag = `etag_${partNumber}_${bytes.byteLength}`;
+          state.parts.set(partNumber, { bytes, etag });
+          return { partNumber, etag };
+        },
+        async complete(parts) {
+          const ordered = parts.map(p => state.parts.get(p.partNumber).bytes);
+          const total = ordered.reduce((sum, arr) => sum + arr.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of ordered) { merged.set(chunk, offset); offset += chunk.byteLength; }
+          store.set(key, { body: merged, size: total, httpMetadata: state.meta.httpMetadata || {} });
+          multiparts.delete(`${key}|${uploadId}`);
+        },
+        async abort() {
+          multiparts.delete(`${key}|${uploadId}`);
+        }
+      };
     },
     async get(key) {
       return store.get(key) || null;
@@ -324,7 +354,32 @@ function createMockR2() {
   assert.equal(delRes.status, 200);
   assert.equal(MEDIA_BUCKET.store.has(upload2.key), false);
 
-  console.log('Scheduler worker test OK: cifrado AES-GCM, R2 firmado, FB+IG 2 pasos y limpieza automática.');
+  // Subida multiparte para videos grandes (>100 MB, hasta 300 MB)
+  const mpStart = await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/media/multipart/start', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename: 'reel-150mb.mp4', contentType: 'video/mp4', sizeBytes: 150 * 1024 * 1024 })
+  }), env, mockFetch)).json();
+  assert(mpStart.key && mpStart.uploadId);
+  const p1 = await (await indexMod.handleRequest(new Request(`https://worker.example.dev/api/media/multipart/part?key=${encodeURIComponent(mpStart.key)}&uploadId=${encodeURIComponent(mpStart.uploadId)}&partNumber=1`, {
+    method: 'PUT',
+    headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+    body: new Uint8Array([10, 20, 30])
+  }), env, mockFetch)).json();
+  const p2 = await (await indexMod.handleRequest(new Request(`https://worker.example.dev/api/media/multipart/part?key=${encodeURIComponent(mpStart.key)}&uploadId=${encodeURIComponent(mpStart.uploadId)}&partNumber=2`, {
+    method: 'PUT',
+    headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+    body: new Uint8Array([40, 50])
+  }), env, mockFetch)).json();
+  const mpComplete = await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/media/multipart/complete', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: mpStart.key, uploadId: mpStart.uploadId, parts: [p1, p2], contentType: 'video/mp4', sizeBytes: 5 })
+  }), env, mockFetch)).json();
+  assert.equal(MEDIA_BUCKET.store.get(mpStart.key).size, 5);
+  assert.equal((await indexMod.handleRequest(new Request(mpComplete.url), env, mockFetch)).status, 200);
+
+  console.log('Scheduler worker test OK: cifrado AES-GCM, R2 firmado, multiparte 300MB, FB+IG 2 pasos y limpieza automática.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;
