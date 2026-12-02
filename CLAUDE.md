@@ -3,12 +3,12 @@
 ## Contexto acumulado y continuidad
 
 Leer [CONTEXTO.md](CONTEXTO.md) para el estado actual, el historial de mejoras,
-las verificaciones y los pendientes conocidos (actualizado el 1 de diciembre de 2026).
+las verificaciones y los pendientes conocidos (actualizado el 2 de diciembre de 2026).
 Al terminar cambios en el proyecto, actualizar ese archivo con lo implementado,
 las decisiones nuevas, las verificaciones realizadas y los pendientes que cambien.
 Mantener las reglas de este archivo y `AGENTS.md` coherentes entre sí.
 
-Dashboard de analítica para Meta (Facebook + Instagram) construido para Angel Ortega,
+Dashboard de analítica para Meta (Facebook + Instagram) y TikTok Studio construido para Angel Ortega,
 social media manager en Hermosillo. Aplicación estática modular, sin build step, con
 `index.html` como entrada, JavaScript nativo, Canvas y `xlsx-js-style@1.2.0` por CDN.
 Se publica vía GitHub Pages.
@@ -26,7 +26,8 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
 - `assets/css/styles.css` contiene el tema compartido. `assets/js/state.js` define el estado
   y las preferencias locales. `utils.js` concentra formateo y cálculos de analítica.
 - En `assets/js/`, `meta-api.js` consulta Meta, `storage.js` administra históricos, caché y
-  respaldos, `charts.js` dibuja en Canvas, `views.js` contiene las vistas, `reports.js`
+  respaldos, `tiktok.js` importa TikTok Studio, `charts.js` dibuja en Canvas,
+  `views.js` contiene las vistas, `reports.js`
   genera reportes y Excel, `laboratory.js` maneja el Laboratorio, `scheduler.js` el
   Programador y `app.js` lo conecta todo.
 - `loadPageData(pageId)` carga el mes calendario actual y los tres anteriores. Meta
@@ -50,8 +51,8 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
 ## Almacenamiento y Laboratorio
 
 - El respaldo JSON v2 incluye marcas de pagado, vínculos y rechazos, perfiles, borradores,
-  resultados de negocio, snapshots de seguidores y snapshots por publicación de todas
-  las cuentas. La importación admite v1 y v2 y combina los datos locales. El respaldo
+  resultados de negocio, datos importados de TikTok y snapshots de seguidores y de
+  publicaciones de todas las cuentas. La importación admite v1 y v2 y combina los datos locales. El respaldo
   excluye tokens, la configuración y API Key del Programador, caché de páginas y URLs
   de paginación.
 - El Laboratorio guarda buyer personas, objetivos según red y formato, borradores y
@@ -66,21 +67,24 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   `effective_object_story_id` del creativo, cuando exista, para vincularlo con la
   publicación de Facebook. La tarea sigue pendiente y el marcado de pagado es manual.
 
-## Programador de Facebook e Instagram
+## Programador de Facebook, Instagram y TikTok asistido
 
 - `publisher/worker/` atiende el dashboard y `publisher/mcp/server.mjs`. El Worker
   guarda la cola y los tokens de página cifrados en D1, sube media temporal a R2
-  y usa Cron para publicar y continuar el procesamiento de Instagram.
+  (hasta 300 MB con subida multiparte >50 MB) y usa Cron para publicar en Meta y
+  continuar el procesamiento de Instagram.
 - El Programador usa hora de Hermosillo y admite texto en Facebook, imagen, carrusel,
-  video y Reel. Instagram requiere una cuenta Business vinculada. Para sincronizar
-  páginas, el token de Meta requiere también `pages_manage_posts` e
+  video y Reel. Instagram requiere una cuenta Business vinculada. TikTok (`tt`) opera
+  en modo asistido (PC y celular): conserva el archivo en R2 con enlace de descarga
+  (`?download=1`), botón para copiar caption y enlace a TikTok Studio hasta confirmar
+  con `POST /api/posts/:id/tiktok-done` (o `mark_tiktok_published` en MCP). Para
+  sincronizar páginas, el token de Meta requiere también `pages_manage_posts` e
   `instagram_content_publish`. El despliegue se describe en `publisher/README.md`.
 - La conexión vive en `sd_publisher_cfg` dentro de `localStorage`. Los secretos del
   Worker se configuran en Cloudflare. Nunca exportar `LS.publisher` ni tokens en el
   respaldo JSON v2 y nunca guardar credenciales reales en Git.
 - Las operaciones de la interfaz quedan ligadas a la página, el token y el montaje
   que las originaron. La cola se actualiza tras cada acción y con **Actualizar cola**.
-  TikTok sigue en preparación para Sandbox.
 
 ## Métricas de Meta — historial de depreciaciones (IMPORTANTE, cambia seguido)
 Meta mata métricas de insights cada pocos meses sin avisar mucho. Esto YA nos pasó dos
@@ -119,8 +123,10 @@ completamente independientes, no hay forma de saber que son la misma pieza desde
 ## Otras decisiones ya tomadas (no revertir sin razón)
 - **Pagado vs orgánico**: marcado manual por el usuario (botón 💰/🟢 por post), NO
   detección automática por outliers — el usuario prefirió control total aquí.
-- **Export a Excel real (.xlsx con 4 pestañas: Facebook, Instagram, General, Vinculadas)**,
-  no CSV — un CSV no soporta pestañas y el usuario las pidió explícitamente.
+- **Exportación a Excel (.xlsx):** Facebook, Instagram, General y Vinculadas.
+  La quinta hoja, TikTok, aparece cuando el cliente tiene videos importados.
+- **TikTok Studio:** CSV y XLSX se guardan por cliente en `sd_tiktok`. La analítica une los
+  videos con Meta al leerlos. Overview se resume por fecha y el ER de TikTok requiere alcance.
 - **Tema visual**: neobrutalista tipo "hoja de especificaciones técnicas" — fondo claro,
   bordes negros sólidos, sin border-radius, un solo acento naranja (#ff3d00), tipografía
   Space Grotesk (títulos) + JetBrains Mono (todo lo demás). Colores de marca reales para

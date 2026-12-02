@@ -180,6 +180,7 @@ function buildBackupPayload(postSnapshots=[]){
     personas:LS.personas,
     labDrafts:LS.labDrafts,
     outcomes:LS.outcomes,
+    tiktok:LS.tiktok,
     postSnapshots
   };
 }
@@ -193,6 +194,9 @@ async function applyBackupPayload(data){
   LS.personas={...LS.personas,...(data.personas||{})};
   LS.labDrafts={...LS.labDrafts,...(data.labDrafts||{})};
   LS.outcomes={...LS.outcomes,...(data.outcomes||{})};
+  if(data.tiktok&&typeof data.tiktok==='object'&&Object.keys(data.tiktok).length&&typeof mergeTikTokBackup==='function'){
+    LS.saveTikTok(mergeTikTokBackup(LS.tiktok,data.tiktok));
+  }
   LS.save();
   Object.values(cache).forEach(entry=>entry?.posts?.forEach(post=>{post._paid=!!LS.paid[post.id];}));
   await restorePostSnapshots(data.postSnapshots||[]);
@@ -220,7 +224,7 @@ function importDashboardBackup(input){
     try{
       const data=JSON.parse(reader.result);
       if(!data||![1,2].includes(data.version))throw new Error('Formato de respaldo no reconocido.');
-      if(!confirm('¿Importar buyer personas, borradores, resultados, marcas de pagado, vínculos y snapshots de este respaldo?'))return;
+      if(!confirm('¿Importar buyer personas, borradores, resultados, marcas de pagado, vínculos, snapshots y datos de TikTok de este respaldo?'))return;
       await applyBackupPayload(data);
       renderView();
     }catch(e){alert('No se pudo importar el respaldo: '+e.message);}

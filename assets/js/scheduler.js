@@ -1,11 +1,13 @@
 // Programador de Facebook e Instagram. El Worker conserva la cola y publica por Cron.
 const PUBLISHER_FORMATS={text:'Texto',image:'Imagen',carousel:'Carrusel',video:'Video',reel:'Reel'};
 const PUBLISHER_STATES={
-  draft:'Borrador',scheduled:'Programada',processing:'En proceso',published:'Publicada',
-  partial:'Publicada en parte',failed:'Fallida',cancelled:'Cancelada',pending:'Pendiente',skipped:'Sin destino'
+  draft:'Borrador',scheduled:'Programada',processing:'En proceso',awaiting_manual:'Listo para TikTok',
+  published:'Publicada',partial:'Publicada en parte',failed:'Fallida',cancelled:'Cancelada',
+  pending:'Pendiente',ready:'Listo para publicar',skipped:'Sin destino'
 };
-const PUBLISHER_QUEUE_STATES=['draft','scheduled','processing','published','partial','failed','cancelled'];
-const PUBLISHER_NETWORKS={fb:'Facebook',ig:'Instagram'};
+const PUBLISHER_QUEUE_STATES=['draft','scheduled','processing','awaiting_manual','published','partial','failed','cancelled'];
+const PUBLISHER_NETWORKS={fb:'Facebook',ig:'Instagram',tt:'TikTok'};
+const TIKTOK_STUDIO_UPLOAD_URL='https://www.tiktok.com/tiktokstudio/upload';
 const PUBLISHER_MEDIA_LIMIT=300*1024*1024;
 const PUBLISHER_SINGLE_UPLOAD_LIMIT=50*1024*1024;
 const PUBLISHER_MULTIPART_CHUNK=25*1024*1024;
@@ -48,6 +50,7 @@ function viewProgramador(){
           <fieldset class="publisher-networks"><legend>Redes de destino</legend>
             <label><input type="checkbox" name="fb" checked> Facebook</label>
             <label><input type="checkbox" name="ig" disabled> Instagram</label>
+            <label><input type="checkbox" name="tt"> TikTok (asistido)</label>
           </fieldset>
           <div class="form-grid two">
             <div class="form-field"><label for="publisherFormat">Formato</label><select id="publisherFormat" name="format">${Object.entries(PUBLISHER_FORMATS).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></div>
@@ -231,7 +234,7 @@ function syncPublisherAccounts(view){
 
 function readPublisherPost(view){
   const fields=view.postForm.elements;
-  const platforms=Object.keys(PUBLISHER_NETWORKS).filter(key=>fields[key].checked&&!fields[key].disabled);
+  const platforms=Object.keys(PUBLISHER_NETWORKS).filter(key=>fields[key]?.checked&&!fields[key]?.disabled);
   const mediaType=fields.format.value;
   const caption=fields.caption.value;
   const scheduledAt=fields.date.value;
@@ -240,10 +243,10 @@ function readPublisherPost(view){
   const count=mediaUrls.length+files.length;
   const isoDate=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(scheduledAt)?`${scheduledAt}:00`:scheduledAt;
   const scheduleMs=Date.parse(`${isoDate}-07:00`);
-  if(!platforms.length) throw new Error('Selecciona Facebook, Instagram o ambas redes.');
+  if(!platforms.length) throw new Error('Selecciona Facebook, Instagram, TikTok o varias redes.');
   if(!Number.isFinite(scheduleMs)) throw new Error('Introduce una fecha y hora válidas de Hermosillo.');
   if(mediaType==='text'){
-    if(platforms.includes('ig')) throw new Error('Instagram requiere un formato con imagen o video.');
+    if(platforms.includes('ig')||platforms.includes('tt')) throw new Error('Instagram y TikTok requieren un formato con imagen o video.');
     if(!caption.trim()||count) throw new Error('Para el formato Texto, escribe el texto y retira los archivos y las URLs.');
   }else if(mediaType==='carousel'){
     if(count<2||(platforms.includes('ig')&&count>10)) throw new Error('El carrusel requiere al menos dos archivos y admite hasta diez en Instagram.');
@@ -338,13 +341,41 @@ const publisherDateFormatter=new Intl.DateTimeFormat('es-MX',{
 function publisherPostActions(post,account){
   if(['published','cancelled','processing'].includes(post.status)) return [];
   const actions=[];
+  const needsTikTokDone=post.platforms.includes('tt')&&post.ttStatus!=='published';
+  const hasFailedMeta=post.fbStatus==='failed'||post.igStatus==='failed';
+  if(post.status==='awaiting_manual'){
+    if(needsTikTokDone) actions.push(['tiktok-done','✓ Marcar publicado en TikTok']);
+    if(account&&hasFailedMeta) actions.push(['approve','Reintentar']);
+    actions.push(['cancel','Cancelar']);
+    return actions;
+  }
   if(account){
     actions.push(['publish','Publicar ahora']);
     if(post.status==='draft') actions.push(['approve','Aprobar']);
     if(['failed','partial'].includes(post.status)) actions.push(['approve','Reintentar']);
+    if(needsTikTokDone) actions.push(['tiktok-done','✓ Marcar publicado en TikTok']);
   }
   actions.push(['cancel','Cancelar']);
   return actions;
+}
+
+function publisherDownloadUrl(url){
+  try{
+    const parsed=new URL(url);
+    if(parsed.pathname.startsWith('/media/')) parsed.searchParams.set('download','1');
+    return parsed.toString();
+  }catch{return url;}
+}
+
+function renderTikTokAssistBar(post,view){
+  if(!post.platforms.includes('tt')||post.status==='cancelled'||post.ttStatus==='published') return '';
+  const urls=Array.isArray(post.mediaUrls)?post.mediaUrls:[];
+  const downloads=urls.map((url,idx)=>`<a class="ctrl-btn tt-assist-link" href="${esc(publisherDownloadUrl(url))}" target="_blank" rel="noopener" download>${urls.length>1?`⬇ Archivo ${idx+1}`:'⬇ Descargar archivo'}</a>`).join('');
+  const copyBtn=post.caption?`<button class="ctrl-btn" type="button" data-publisher-action="copy-caption" data-post-id="${esc(post.id)}" ${view.busy?'disabled':''}>📋 Copiar caption</button>`:'';
+  return `<div class="publisher-tt-assist">
+    <div class="publisher-tt-assist-title">🎵 Entrega asistida para TikTok (PC y celular)</div>
+    <div class="publisher-actions">${downloads}${copyBtn}<a class="ctrl-btn tt-assist-link" href="${TIKTOK_STUDIO_UPLOAD_URL}" target="_blank" rel="noopener">↗ Abrir TikTok Studio</a></div>
+  </div>`;
 }
 
 function publisherStatusLabel(status){return Object.hasOwn(PUBLISHER_STATES,status)?PUBLISHER_STATES[status]:status;}
@@ -354,7 +385,8 @@ function renderPublisherPost(post,view){
   const date=Number.isFinite(scheduled.getTime())?publisherDateFormatter.format(scheduled):'Fecha sin confirmar';
   const format=Object.hasOwn(PUBLISHER_FORMATS,post.mediaType)?PUBLISHER_FORMATS[post.mediaType]:post.mediaType;
   const origin=post.createdBy==='dashboard'?'Dashboard':'IA';
-  const networks=Object.entries(PUBLISHER_NETWORKS).map(([key,label])=>{
+  const visibleNetworks=Object.entries(PUBLISHER_NETWORKS).filter(([key])=>key!=='tt'||post.platforms.includes('tt'));
+  const networks=visibleNetworks.map(([key,label])=>{
     const active=post.platforms.includes(key);
     const error=active?post[`${key}Error`]:null;
     const status=active?publisherStatusLabel(post[`${key}Status`]):'Sin destino';
@@ -368,6 +400,7 @@ function renderPublisherPost(post,view){
     <p class="publisher-note">${esc(format)} · ${origin}</p>
     ${post.caption?`<p class="publisher-caption">${esc(post.caption)}</p>`:''}
     <dl class="publisher-post-networks">${networks}</dl>
+    ${renderTikTokAssistBar(post,view)}
     ${actions?`<div class="publisher-actions">${actions}</div>`:''}
   </article>`;
 }
@@ -394,13 +427,25 @@ function reloadPublisherQueue(view){
 
 function changePublisherPost(view,id,action){
   const post=view.posts.find(item=>String(item.id)===id);
-  if(!post||!publisherPostActions(post,view.account).some(([key])=>key===action)) return;
+  if(!post) return;
+  if(action==='copy-caption'){
+    if(navigator.clipboard?.writeText){
+      navigator.clipboard.writeText(post.caption||'').then(()=>setPublisherFeedback(view,view.queueFeedback,'Caption copiado para TikTok.')).catch(()=>setPublisherFeedback(view,view.queueFeedback,'No se pudo copiar automáticamente al portapapeles.',true));
+    }else{
+      setPublisherFeedback(view,view.queueFeedback,'Copia el texto directamente desde la tarjeta.');
+    }
+    return;
+  }
+  if(!publisherPostActions(post,view.account).some(([key])=>key===action)) return;
   return runPublisherTask(view,view.queueFeedback,'Actualizando publicación…',async()=>{
     const path=`/api/posts/${encodeURIComponent(id)}`;
     let message;
     if(action==='publish'){
       const {post:updated}=await publisherRequest(view.config,`${path}/publish-now`,{method:'POST'});
       message=`Resultado del envío · ${publisherStatusLabel(updated.status)}`;
+    }else if(action==='tiktok-done'){
+      const {post:updated}=await publisherRequest(view.config,`${path}/tiktok-done`,{method:'POST',json:{}});
+      message=`TikTok marcado como publicado · ${publisherStatusLabel(updated.status)}`;
     }else if(action==='approve'){
       await publisherRequest(view.config,path,{method:'PATCH',json:{approved:true,status:'scheduled'}});
       message=post.status==='draft'?'Publicación aprobada.':'Reintento programado.';

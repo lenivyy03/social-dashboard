@@ -6,6 +6,18 @@ function sk(n,h){return[...Array(n)].map(()=>`<div class="skel" style="height:${
 function loadedMonthCount(data){return Math.max(4,Number(data?.loadedMonths)||4);}
 function loadedPeriodLabel(data){if(data?.allHistoryLoaded)return 'Todo el historial';const count=loadedMonthCount(data);return `Últimos ${count} meses`;}
 
+function analyticsPosts(data,pageId=currentPage?.id){
+  const meta=data?.posts||[],tiktok=LS.tiktok[pageId]?.posts||[];
+  if(!tiktok.length) return meta;
+  return [...meta,...tiktok.map(post=>({...post,_dt:new Date(post._hasPostTime?post.created_time:post.created_time+'T00:00:00'),_paid:!!LS.paid[post.id]}))];
+}
+function platformPosts(posts,filter=platFilter){
+  return filter==='todos'?posts:posts.filter(post=>post._plat===filter.toUpperCase());
+}
+function platformIcon(platform){
+  return {FB:'📘',IG:'📸',TT:'🎵'}[platform]||'📘📸';
+}
+
 // Devuelve el snapshot de seguidores más cercano que ya existía cuando se publicó
 // la pieza. Nunca usa seguidores actuales para estimar el rendimiento histórico.
 function followerSnapshotForPost(post,snapshots=[]){
@@ -21,6 +33,7 @@ function followerSnapshotForPost(post,snapshots=[]){
 function calculatePostER(post,snapshots=[]){
   const engagement=Number(post?._eng)||0,reach=Number(post?._reach)||0;
   if(reach>0) return {rankable:true,er:engagement/reach*100,denominator:reach,source:'reach',label:'alcance real',snapshotDate:null};
+  if(post?._plat==='TT') return {rankable:false,er:null,denominator:0,source:'missing',label:'sin datos suficientes',snapshotDate:null};
   const snapshot=followerSnapshotForPost(post,snapshots);
   if(!snapshot) return {rankable:false,er:null,denominator:0,source:'missing',label:'sin datos suficientes',snapshotDate:null};
   const followers=post?._plat==='IG'
@@ -54,6 +67,7 @@ function firstCaptionLine(message){
 function bestHistoricalSlot(posts,platform=null,format=null){
   const slots=new Map();
   posts.filter(post=>(!platform||post._plat===platform)&&(!format||post._fmt===format)).forEach(post=>{
+    if(post._hasPostTime===false) return;
     const dt=post._dt instanceof Date?post._dt:new Date(post.created_time);
     if(Number.isNaN(dt.getTime())) return;
     const key=`${dt.getDay()}-${dt.getHours()}`;

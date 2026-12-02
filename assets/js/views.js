@@ -1,6 +1,7 @@
 // ════════ VIEW: RESUMEN ════════
 function viewResumen(data){
   const fans=data.fans, posts=P(data);
+  const showMeta=platFilter!=='tt'&&fans!=null;
   const org=posts.filter(p=>!p._paid);
   const avgEng=avg(posts.map(p=>p._eng));
   const avgEngOrg=avg(org.map(p=>p._eng));
@@ -17,24 +18,42 @@ function viewResumen(data){
   const igCard=`<div class="sc follower-gained-card"><div class="sc-lbl">📸 Instagram · Seguidores ganados</div><div class="sc-val" style="color:var(--ig)">${igGained===null?'No disponible':`+${fmt(igGained)}`}</div><div class="sc-sub">Últimos ${igWindow.windowDays} días (límite de la API de Meta)</div>${igLocal?`<div class="sc-sub ig-local-delta">${igLocal.delta>=0?'+':''}${fmt(igLocal.delta)} desde ${fmtDate(igLocal.since)}, acumulado local</div>`:''}</div>`;
   document.getElementById('viewBody').innerHTML=`
     <div class="stats-grid summary-stats">
-      <div class="sc"><div class="sc-lbl">Seguidores</div><div class="sc-val bl">${fmt(fans)}</div>${cache[currentPage.id].hasIG?`<div class="sc-sub" style="color:var(--muted)">📸 IG: ${fmt(cache[currentPage.id].igFans)}</div>`:''}</div>
+      ${showMeta?`<div class="sc"><div class="sc-lbl">Seguidores</div><div class="sc-val bl">${fmt(fans)}</div>${data.hasIG?`<div class="sc-sub" style="color:var(--muted)">📸 IG: ${fmt(data.igFans)}</div>`:''}</div>`:''}
       <div class="sc"><div class="sc-lbl">Eng. Promedio</div><div class="sc-val gr">${fmt(Math.round(avgEng))}</div><div class="sc-sub" style="color:var(--muted)">Orgánico: ${fmt(Math.round(avgEngOrg))}</div></div>
       <div class="sc"><div class="sc-lbl">Eng. Rate</div><div class="sc-val ye">${er}</div></div>
       <div class="sc"><div class="sc-lbl">Posts pagados</div><div class="sc-val or">${posts.filter(p=>p._paid).length}/${posts.length}</div></div>
-      ${fbCard}
-      ${igCard}
+      ${showMeta?fbCard+igCard:''}
     </div>
-    ${metricsDebugPanel(cache[currentPage.id])}
+    ${showMeta?metricsDebugPanel(data):''}
     <div class="card-box">
       <div class="card-hdr"><div class="card-title">Totales por Red</div></div>
-      <div class="tbl-wrap">${platTotalsTable(cache[currentPage.id])}</div>
+      <div class="tbl-wrap">${platTotalsTable(data)}</div>
     </div>
+    ${platFilter==='todos'||platFilter==='tt'?renderTikTokOverview(LS.tiktok[currentPage.id]?.overview||[]):''}
     <div class="chart-2col">
       <div class="card-box"><div class="card-hdr"><div class="card-title">Engagement en el Tiempo</div></div><canvas id="cTime"></canvas></div>
-      <div class="card-box"><div class="card-hdr"><div class="card-title">Crecimiento de Seguidores</div>${growthYearControl(currentPage.id)}</div><div id="growthArea"></div></div>
+      ${showMeta?`<div class="card-box"><div class="card-hdr"><div class="card-title">Crecimiento de Seguidores</div>${growthYearControl(currentPage.id)}</div><div id="growthArea"></div></div>`:''}
     </div>`;
   drawTimeline(posts,'cTime');
-  drawGrowth(currentPage.id);
+  if(showMeta) drawGrowth(currentPage.id);
+}
+
+function renderTikTokOverview(overview){
+  const days=overview.filter(row=>!monthFilter||row.date.startsWith(monthFilter));
+  if(!days.length) return '';
+  const lastFollowers=days.filter(row=>row.followers!=null).at(-1);
+  const total=(key,label)=>{
+    const rows=days.filter(row=>row[key]!=null);
+    return rows.length?`<div><strong>${label}</strong> ${fmt(rows.reduce((sum,row)=>sum+row[key],0))} · ${rows.length} días con dato</div>`:'';
+  };
+  return `<div class="card-box">
+    <div class="card-hdr"><div class="card-title">🎵 TikTok · Overview</div></div>
+    <div class="tt-overview">
+      <div>${days.length} días importados · ${fmtDate(days[0].date)} a ${fmtDate(days.at(-1).date)}</div>
+      ${total('views','Visualizaciones')}${total('netFollowers','Seguidores netos')}${total('newFollowers','Nuevos seguidores')}
+      ${lastFollowers?`<div><strong>Seguidores</strong> ${fmt(lastFollowers.followers)} al ${fmtDate(lastFollowers.date)}</div>`:''}
+    </div>
+  </div>`;
 }
 
 // Panel de diagnóstico: qué métricas de Meta respondieron OK hoy. Si Meta vuelve a
@@ -62,16 +81,17 @@ function metricsDebugPanel(data){
 }
 
 function platTotalsTable(data){
-  const all=monthFilter?data.posts.filter(p=>monthKey(p._dt)===monthFilter):data.posts;
-  const fb=all.filter(p=>p._plat==='FB'), ig=all.filter(p=>p._plat==='IG');
+  const posts=platformPosts(analyticsPosts(data));
+  const all=monthFilter?posts.filter(p=>monthKey(p._dt)===monthFilter):posts;
+  const fb=all.filter(p=>p._plat==='FB'), ig=all.filter(p=>p._plat==='IG'),tt=all.filter(p=>p._plat==='TT');
   const S=(arr,k)=>arr.reduce((s,p)=>s+(p[k]||0),0);
-  const row=(icon,name,arr)=>`<tr>
-    <td style="white-space:nowrap">${icon} ${name}</td>
+  const row=(icon,name,arr,tiktok=false)=>`<tr>
+    <td style="white-space:nowrap"${tiktok?' class="tt-platform-mark"':''}>${icon} ${name}</td>
     <td class="td-num">${arr.length}</td>
     <td class="td-num">${fmt(S(arr,'_likes'))}</td>
     <td class="td-num">${fmt(S(arr,'_comments'))}</td>
     <td class="td-num">${fmt(S(arr,'_shares'))}</td>
-    <td class="td-num" style="color:var(--yellow)">${fmt(S(arr,'_saved'))}</td>
+    <td class="td-num" style="color:var(--yellow)">${tiktok?'—':fmt(S(arr,'_saved'))}</td>
     <td class="td-num" style="color:var(--green)">${fmt(S(arr,'_eng'))}</td>
     <td class="td-num" style="color:var(--yellow)">${S(arr,'_reach')>0?fmt(S(arr,'_reach')):'—'}</td>
     <td class="td-num" style="color:var(--cyan)">${S(arr,'_vviews')>0?fmt(S(arr,'_vviews')):'—'}</td>
@@ -79,8 +99,9 @@ function platTotalsTable(data){
   return `<table><thead><tr>
     <th>Red</th><th>Posts</th><th>❤️ Likes</th><th>💬 Coments</th><th>🔁 Shares</th><th>🔖 Guardados</th><th>Total Eng</th><th>👁 Alcance</th><th>▶ Views</th>
   </tr></thead><tbody>
-    ${row('📘','Facebook',fb)}
-    ${data.hasIG?row('📸','Instagram',ig):''}
+    ${platFilter==='todos'||platFilter==='fb'?row('📘','Facebook',fb):''}
+    ${data.hasIG&&(platFilter==='todos'||platFilter==='ig')?row('📸','Instagram',ig):''}
+    ${tt.length?row('🎵','TikTok',tt,true):''}
     ${row('🌐','TOTAL',all)}
   </tbody></table>`;
 }
@@ -180,13 +201,11 @@ function comparisonMonthLabel(key,emphasizeYear=false){
 }
 
 function viewComparar(data){
-  let scoped=data.posts;
-  if(platFilter==='fb') scoped=scoped.filter(p=>p._plat==='FB');
-  else if(platFilter==='ig') scoped=scoped.filter(p=>p._plat==='IG');
+  const scoped=platformPosts(analyticsPosts(data));
   const months=[...new Set(scoped.map(p=>monthKey(p._dt)))].sort().reverse();
   if(!compareMonthA||!months.includes(compareMonthA)) compareMonthA=(monthFilter&&months.includes(monthFilter)?monthFilter:months[0])||null;
   if(compareMonthB&&(!months.includes(compareMonthB)||compareMonthB===compareMonthA)) compareMonthB=null;
-  const allFiltered=getFiltered(scoped);
+  const allFiltered=getFiltered(compareMonthB||!monthFilter?scoped:scoped.filter(p=>monthKey(p._dt)===monthFilter));
   const metric=COMPARE_CHART_METRICS[compareMetric]||COMPARE_CHART_METRICS.eng;
   const chartOrderHelp=compareChartOrder==='chronological'
     ? 'fecha de publicación · el color identifica la red'
@@ -194,15 +213,16 @@ function viewComparar(data){
   const selected=new Set([compareMonthA,compareMonthB].filter(Boolean));
   const chartPosts=compareMonthB?allFiltered.filter(p=>selected.has(monthKey(p._dt))):allFiltered;
   let posts=chartPosts;
-  const periodLabel=loadedPeriodLabel(data).toLowerCase();
+  const periodLabel=monthFilter?monthLabel(monthFilter):scoped.some(p=>p._plat==='TT')?(platFilter==='tt'?'TikTok Studio':'historial cargado e importado'):loadedPeriodLabel(data).toLowerCase();
   const differentYears=comparisonYearsDiffer(compareMonthA,compareMonthB);
   const monthALabel=comparisonMonthLabel(compareMonthA,differentYears),monthBLabel=comparisonMonthLabel(compareMonthB,differentYears);
-  const periodPanel=compareMonthB?monthComparisonPanel(chartPosts,compareMonthA,compareMonthB):`<div class="insight compare-all-note"><span class="ico">📚</span>Mostrando juntas <strong>todas las publicaciones de los ${periodLabel}</strong>. Elige un segundo mes para activar la comparación VS.</div>`;
+  const periodDescription=monthFilter||scoped.some(p=>p._plat==='TT')?periodLabel:`los ${periodLabel}`;
+  const periodPanel=compareMonthB?monthComparisonPanel(chartPosts,compareMonthA,compareMonthB):`<div class="insight compare-all-note"><span class="ico">📚</span>Mostrando juntas <strong>todas las publicaciones de ${periodDescription}</strong>. Elige un segundo mes para activar la comparación VS.</div>`;
   const nSugg=suggestPairs(data).length;
-  if(combineMode) posts=combinePairs(posts);
+  if(combineMode&&platFilter!=='tt') posts=combinePairs(posts);
   const monthATablePosts=compareMonthB?posts.filter(p=>monthKey(p._dt)===compareMonthA):[];
   const monthBTablePosts=compareMonthB?posts.filter(p=>monthKey(p._dt)===compareMonthB):[];
-  const combineInsight = combineMode ? `<div class="insight" style="margin-bottom:14px"><span class="ico">🔗</span>Mostrando ${LS.pairs.length} pieza(s) vinculada(s) como una sola fila (mismo día = automático, 1+ día = confirmado por ti). Los posts sin pareja quedan individuales.</div>` : '';
+  const combineInsight = combineMode&&platFilter!=='tt' ? `<div class="insight" style="margin-bottom:14px"><span class="ico">🔗</span>Mostrando ${LS.pairs.length} pieza(s) vinculada(s) como una sola fila (mismo día = automático, 1+ día = confirmado por ti). Los posts sin pareja quedan individuales.</div>` : '';
   document.getElementById('viewBody').innerHTML=`
     <div class="compare-periods">
       <label class="period-control"><span>Mes A (al comparar)</span>
@@ -239,9 +259,9 @@ function viewComparar(data){
           <button class="ctrl-btn ${compareFilter==='todos'?'active':''}" onclick="setFilter('todos')">Todos</button>
           <button class="ctrl-btn ${compareFilter==='organico'?'active':''}" onclick="setFilter('organico')">🟢 Orgánico</button>
           <button class="ctrl-btn ${compareFilter==='pagado'?'active':''}" onclick="setFilter('pagado')">💰 Pagado</button>
-          <button class="ctrl-btn ${combineMode?'active':''}" onclick="toggleCombine()">🔗 Ver piezas vinculadas</button>
-          <button class="btn-report" onclick="openLinkModal()">🔗 Vincular piezas${nSugg?` (${nSugg})`:''}</button>
-          <button class="btn-export" onclick="exportXLSX('${currentPage.id}')" title="Incluye las publicaciones de todos los meses cargados">📥 Excel · ${data.allHistoryLoaded?'historial completo':loadedMonthCount(data)+' meses'}</button>
+          ${platFilter!=='tt'?`<button class="ctrl-btn ${combineMode?'active':''}" onclick="toggleCombine()">🔗 Ver piezas vinculadas</button>
+          <button class="btn-report" onclick="openLinkModal()">🔗 Vincular piezas${nSugg?` (${nSugg})`:''}</button>`:''}
+          <button class="btn-export" onclick="exportXLSX('${currentPage.id}')" title="Incluye las publicaciones de todos los meses cargados e importados">📥 Excel · ${LS.tiktok[currentPage.id]?.posts.length?'historial disponible':data.allHistoryLoaded?'historial completo':loadedMonthCount(data)+' meses'}</button>
         </div>
       </div>
       <div class="chart-axis-guide"><span><strong>Eje X:</strong> ${chartOrderHelp}</span><span><strong>Eje Y:</strong> ${metric.label} · ${metric.help}</span></div>
@@ -346,6 +366,10 @@ function closeLinkModal(){ document.getElementById('linkModal').style.display='n
 
 function renderLinkModal(){
   const data=cache[currentPage.id];
+  if(!data?.posts) {
+    document.getElementById('linkModalBody').textContent='No hay publicaciones de Meta cargadas.';
+    return;
+  }
   const byId={}; data.posts.forEach(p=>byId[p.id]=p);
   const confirmed=LS.pairs.filter(p=>byId[p.fb]&&byId[p.ig]);
   const suggestions=suggestPairs(data);
@@ -436,13 +460,12 @@ function setFilter(f){ compareFilter=f; renderView(); }
 function renderTable(posts,metric=COMPARE_CHART_METRICS.eng){
   const sorted=orderComparePosts(posts,metric.key,compareChartOrder);
   const header=(key,label)=>`<th style="cursor:default;color:${metric.key===key?'var(--accent)':'#fff'}">${label}</th>`;
-  const platIcon=p=>{ if(p._plat==='FB') return '📘'; if(p._plat==='IG') return '📸'; return '📘📸'; };
   const rows=sorted.map(p=>{
     const isMerged=p._fmt.includes('/');
     const fmtTag=isMerged?'':`tag-${p._fmt.toLowerCase().replace('á','a')}`;
     return `<tr>
       <td><button class="paid-toggle" onclick="togglePaid('${p.id}')" title="Marcar pagado/orgánico">${p._paid?'💰':'🟢'}</button></td>
-      <td style="text-align:center">${platIcon(p)}</td>
+      <td style="text-align:center"${p._plat==='TT'?' class="tt-platform-mark" title="TikTok"':''}>${platformIcon(p._plat)}</td>
       <td style="white-space:nowrap;color:var(--muted)">${fmtDate(p.created_time)}</td>
       <td><span class="tag ${fmtTag}">${p._fmt}</span></td>
       <td class="td-text">${esc(p.message||'Sin texto')}</td>
@@ -472,14 +495,13 @@ function renderTable(posts,metric=COMPARE_CHART_METRICS.eng){
 
 function renderMonthCompareTable(posts,targetId,metric){
   const sorted=orderComparePosts(posts,metric.key,compareChartOrder);
-  const platform=p=>p._plat==='IG'?'📸':p._plat==='FB'?'📘':'📘📸';
   const rows=sorted.map(p=>{
     const isMerged=p._fmt.includes('/');
     const fmtTag=isMerged?'':`tag-${p._fmt.toLowerCase().replace('á','a')}`;
     const value=p[metric.key]||0;
     return `<tr>
       <td class="mini-date">${fmtDate(p.created_time)}</td>
-      <td class="mini-platform" title="${p._plat}">${platform(p)}${p._paid?' 💰':''}</td>
+      <td class="mini-platform${p._plat==='TT'?' tt-platform-mark':''}" title="${p._plat}">${platformIcon(p._plat)}${p._paid?' 💰':''}</td>
       <td class="mini-content"><span class="tag ${fmtTag}">${p._fmt}</span><span title="${esc(p.message||'Sin texto')}">${esc(p.message||'Sin texto')}</span></td>
       <td class="td-num mini-metric">${fmt(value)}</td>
     </tr>`;
@@ -512,7 +534,7 @@ function viewFormatos(data){
   posts.forEach(p=>{ if(!fmts[p._fmt]) fmts[p._fmt]={n:0,eng:0}; fmts[p._fmt].n++; fmts[p._fmt].eng+=p._eng; });
   const fmtArr=Object.entries(fmts).map(([k,v])=>({fmt:k,n:v.n,avg:Math.round(v.eng/v.n)})).sort((a,b)=>b.avg-a.avg);
   const maxFmt=Math.max(...fmtArr.map(f=>f.avg),1);
-  const fmtColors={'Video':'var(--ig)','Foto':'var(--accent)','Álbum':'var(--accent2)','Texto':'var(--muted)','Link':'var(--cyan)'};
+  const fmtColors={'Video':platFilter==='tt'?'var(--tt)':'var(--ig)','Foto':'var(--accent)','Álbum':'var(--accent2)','Texto':'var(--muted)','Link':'var(--cyan)'};
   const fmtBars=fmtArr.map(f=>`<div class="fmt-row">
     <div class="fmt-label">${f.fmt}</div>
     <div class="fmt-bar-wrap"><div class="fmt-bar" style="width:${Math.max(8,(f.avg/maxFmt)*100)}%;background:${fmtColors[f.fmt]||'var(--accent)'}">${f.avg}</div></div>
@@ -528,8 +550,9 @@ function viewFormatos(data){
   }
 
   const heat={}; let maxHeat=0;
-  posts.forEach(p=>{ const d=p._dt.getDay(), h=p._dt.getHours(); const k=`${d}-${h}`; heat[k]=(heat[k]||0)+p._eng; if(heat[k]>maxHeat)maxHeat=heat[k]; });
-  const hoursUsed=[...new Set(posts.map(p=>p._dt.getHours()))].sort((a,b)=>a-b);
+  const timedPosts=posts.filter(p=>p._hasPostTime!==false);
+  timedPosts.forEach(p=>{ const d=p._dt.getDay(), h=p._dt.getHours(); const k=`${d}-${h}`; heat[k]=(heat[k]||0)+p._eng; if(heat[k]>maxHeat)maxHeat=heat[k]; });
+  const hoursUsed=[...new Set(timedPosts.map(p=>p._dt.getHours()))].sort((a,b)=>a-b);
   let heatHtml=`<div class="heat-grid"><div class="heat-corner"></div>`;
   DAYS.forEach(d=>heatHtml+=`<div class="heat-daylbl">${d}</div>`);
   hoursUsed.forEach(h=>{
@@ -565,7 +588,7 @@ function viewFormatos(data){
     <div class="card-box">
       <div class="card-hdr"><div class="card-title">Mapa de Calor — Día × Hora</div></div>
       ${bestSlot?`<div class="insight" style="margin-bottom:14px"><span class="ico">🕐</span>Tu mejor momento histórico: <strong>${DAYS[bd]} a las ${bh}:00</strong> (${bestVal} engagement acumulado).</div>`:''}
-      ${heatHtml}
+      ${timedPosts.length?heatHtml:'<div class="analysis-note">Sin horas de publicación registradas.</div>'}
     </div>
     <div class="card-box">
       <div class="card-hdr"><div class="card-title">¿Las preguntas funcionan?</div></div>
@@ -610,7 +633,7 @@ function viewAnalisis(data){
     <div class="chart-2col"><div class="card-box"><div class="card-hdr"><div class="card-title">🏆 Top 3 (orgánico)</div></div><div class="rank-posts">${rankHtml(top3,'var(--green)')||'Sin datos comparables'}</div></div>${bottomPanel}</div>
     <div class="card-box"><div class="card-hdr"><div class="card-title">Resumen</div></div><div class="stats-grid">
       <div class="sc"><div class="sc-lbl">ER Orgánico comparable</div><div class="sc-val ye">${ranked.length?avg(ranked.map(row=>row.er)).toFixed(2)+'%':'—'}</div><div class="sc-sub">${ranked.length} incluidos · ${excluded.length} excluidos</div></div>
-      <div class="sc trend-card"><div class="sc-lbl">Tendencia por red</div>${trendHtml('📘 FB',trendFor('FB'),'var(--fb)')}${trendHtml('📸 IG',trendFor('IG'),'var(--ig)')}</div>
+      <div class="sc trend-card"><div class="sc-lbl">Tendencia por red</div>${platFilter!=='tt'?trendHtml('📘 FB',trendFor('FB'),'var(--fb)')+trendHtml('📸 IG',trendFor('IG'),'var(--ig)'):''}${posts.some(p=>p._plat==='TT')?trendHtml('🎵 TikTok',trendFor('TT'),'var(--tt)'):''}</div>
       <div class="sc"><div class="sc-lbl">Mejor día</div><div class="sc-val bl">${DAYS[bestDay]}</div></div>
       <div class="sc"><div class="sc-lbl">Posts orgánicos</div><div class="sc-val pu">${org.length}/${posts.length}</div></div>
     </div></div>

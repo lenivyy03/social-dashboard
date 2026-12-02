@@ -30,11 +30,14 @@ function selectPage(id, btn, initialView='resumen'){
   (btn||document.getElementById(`b-${id}`))?.classList.add('active');
   document.getElementById('cmpBtn').classList.remove('active');
   currentPage=page; currentView=initialView; closeSB();
-  compareMonthA=null; compareMonthB=null; growthYear=null;
+  monthFilter=null; compareMonthA=null; compareMonthB=null; growthYear=null;
   labOutcomeMonth=''; labOutcomePlatform='todos'; labOutcomeSearch='';
   renderShell(page);
   document.querySelectorAll('.vtab').forEach(t=>t.classList.toggle('active',t.dataset.v===currentView));
-  if(currentView==='programador') renderView();
+  if(currentView==='programador'||LS.tiktok[id]){
+    initMonthFilter();
+    renderView();
+  }
   let initialized=false;
   const showProgress=()=>{
     if(currentPage?.id!==page.id||!document.getElementById('viewBody')) return;
@@ -43,15 +46,16 @@ function selectPage(id, btn, initialView='resumen'){
   };
   loadPageData(page.id,showProgress).then(showProgress).catch(e=>{
     const body=document.getElementById('viewBody');
-    if(currentPage?.id===page.id&&body&&currentView!=='programador') body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Error</h3><p>${esc(e.message)}</p></div>`;
+    if(currentPage?.id!==page.id||!body||currentView==='programador') return;
+    if(LS.tiktok[page.id]&&currentView!=='laboratorio') renderView();
+    else body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Error</h3><p>${esc(e.message)}</p></div>`;
   });
 }
 
 // Mes por default: el mes calendario actual si hay posts ahí; si no, el mes más
 // reciente que sí tenga posts. El usuario puede luego elegir otro mes o "Todos".
 function initMonthFilter(){
-  const data=cache[currentPage.id]; if(!data){ monthFilter=null; return; }
-  const months=[...new Set(data.posts.map(p=>monthKey(p._dt)))].sort().reverse();
+  const months=analyticsMonths(cache[currentPage.id]);
   const nowKey=monthKey(new Date());
   if(months.includes(nowKey)) monthFilter=nowKey;
   else if(months.length) monthFilter=months[0];
@@ -60,6 +64,12 @@ function initMonthFilter(){
   if(compareMonthB&&!months.includes(compareMonthB)) compareMonthB=null;
 }
 function monthKey(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+function analyticsMonths(data){
+  return [...new Set([
+    ...analyticsPosts(data).map(p=>monthKey(p._dt)),
+    ...(LS.tiktok[currentPage?.id]?.overview||[]).map(row=>row.date.slice(0,7))
+  ])].sort().reverse();
+}
 function monthLabel(k){
   if(!k) return 'Todos';
   const [y,m]=k.split('-');
@@ -67,16 +77,20 @@ function monthLabel(k){
 }
 
 function renderMonthDropdown(data){
-  const months=[...new Set(data.posts.map(p=>monthKey(p._dt)))].sort().reverse();
+  const months=analyticsMonths(data);
   if(!months.length) return '';
-  return `<label class="period-control"><span>📅 Periodo</span>
+  return `<label class="period-control"><span>📅 ${currentView==='comparar'?'Periodo sin VS':'Periodo'}</span>
     <select class="period-select" onchange="setMonthFilter(this.value)">
       <option value="" ${!monthFilter?'selected':''}>Todos los meses</option>
       ${months.map(k=>`<option value="${k}" ${monthFilter===k?'selected':''}>${monthLabel(k)}</option>`).join('')}
     </select>
   </label>`;
 }
-function setMonthFilter(v){ monthFilter=v||null; renderView(); }
+function setMonthFilter(v){
+  monthFilter=v||null;
+  if(currentView==='comparar'){compareMonthA=monthFilter;compareMonthB=null;}
+  renderView();
+}
 
 function historyRangeLabel(value){return {1:'1 mes',3:'3 meses',6:'6 meses',12:'1 año',24:'2 años',all:'todo el historial'}[String(value)]||'1 mes';}
 function loadSelectedHistory(pageId){
@@ -105,14 +119,21 @@ function renderLoadMoreBtn(data){
 // ── Shell with view tabs ──
 function renderShell(page){
   const hasIG=!!page.instagram_business_account;
+  const tiktok=LS.tiktok[page.id];
   const c=document.getElementById('pgContent');
   document.getElementById('welcome').style.display='none';
   c.style.display='block';
   c.innerHTML=`
     <div class="main-header">
       <div><div class="main-title">${esc(page.name)}</div><div class="main-sub" id="subLine">Cargando datos...</div></div>
-      <div class="controls"><button class="ctrl-btn" id="refreshPageBtn" onclick="refreshCurrentPage()" title="Ignorar caché local y volver a consultar Meta">↻ Actualizar</button></div>
+      <div class="controls">
+        <button class="ctrl-btn" id="refreshPageBtn" onclick="refreshCurrentPage()" title="Ignorar caché local y volver a consultar Meta">↻ Actualizar</button>
+        <button class="ctrl-btn" onclick="document.getElementById('ttImportFile').click()" title="Importar Content u Overview de TikTok Studio (CSV o XLSX)">🎵 Importar CSV TikTok</button>
+        <input id="ttImportFile" type="file" accept=".csv,.xlsx" onchange="importTikTokFile(this)" hidden>
+        <button class="ctrl-btn" id="ttClearBtn" onclick="clearTikTokImport()" ${tiktok?.posts.length||tiktok?.overview.length?'':'hidden'}>Limpiar TikTok</button>
+      </div>
     </div>
+    <div id="ttImportStatus" class="tt-import-status" role="status"></div>
     <div class="vtabs">
       <button class="vtab active" data-v="resumen" onclick="setView('resumen')">📊 Resumen</button>
       <button class="vtab" data-v="comparar" onclick="setView('comparar')">📈 Comparar Posts</button>
@@ -125,6 +146,7 @@ function renderShell(page){
       <button class="ptab" id="pt-todos" onclick="setPlat('todos')">🌐 Todos</button>
       <button class="ptab" id="pt-fb" onclick="setPlat('fb')">📘 Facebook</button>
       ${hasIG?`<button class="ptab" id="pt-ig" onclick="setPlat('ig')">📸 Instagram</button>`:''}
+      <button class="ptab" id="pt-tt" onclick="setPlat('tt')" ${tiktok?.posts.length?'':'hidden'}>🎵 TikTok</button>
     </div>
     <div class="controls" id="monthTabsWrap" style="margin-bottom:10px"></div>
     <div id="loadMoreWrap" style="margin-bottom:16px"></div>
@@ -134,16 +156,16 @@ function renderShell(page){
 
 function setPlat(f){ platFilter=f; updatePlatTabs(); renderView(); }
 function updatePlatTabs(){
-  const m={'pt-todos':'todos','pt-fb':'fb','pt-ig':'ig'};
-  Object.entries(m).forEach(([id,v])=>{
-    const el=document.getElementById(id); if(!el) return;
-    el.className='ptab'+(platFilter===v?(v==='ig'?' ig':' fb'):'');
+  const hasTikTok=!!LS.tiktok[currentPage?.id]?.posts.length;
+  if(platFilter==='tt'&&!hasTikTok) platFilter='todos';
+  Object.entries({todos:'fb',fb:'fb',ig:'ig',tt:'tt'}).forEach(([key,activeClass])=>{
+    const el=document.getElementById('pt-'+key); if(!el) return;
+    if(key==='tt') el.hidden=!hasTikTok;
+    el.className='ptab'+(platFilter===key?' '+activeClass:'');
   });
 }
-function P(data){
-  let arr=data.posts;
-  if(platFilter==='fb') arr=arr.filter(p=>p._plat==='FB');
-  else if(platFilter==='ig') arr=arr.filter(p=>p._plat==='IG');
+function P(data,pageId=currentPage?.id){
+  let arr=platformPosts(analyticsPosts(data,pageId));
   if(monthFilter) arr=arr.filter(p=>monthKey(p._dt)===monthFilter);
   return arr;
 }
@@ -159,24 +181,31 @@ function setView(v){
 function renderView(){
   const body=document.getElementById('viewBody');
   if(!currentPage||!body) return;
-  const data=cache[currentPage.id];
+  const meta=cache[currentPage.id],tiktok=LS.tiktok[currentPage.id];
   const publisherMode=currentView==='programador';
   const hideAnalytics=currentView==='laboratorio'||publisherMode;
-  const compareMode=currentView==='comparar';
+  const data=meta||(!hideAnalytics&&tiktok?{posts:[],fans:null,igFans:null,hasIG:false}:null);
+  updatePlatTabs();
+  const clearTikTok=document.getElementById('ttClearBtn');
+  if(clearTikTok) clearTikTok.hidden=!(tiktok?.posts.length||tiktok?.overview.length);
+  if(monthFilter&&data&&!analyticsMonths(data).includes(monthFilter)) monthFilter=null;
   document.getElementById('platTabs').style.display=hideAnalytics?'none':'flex';
-  document.getElementById('monthTabsWrap').style.display=(hideAnalytics||compareMode)?'none':'flex';
-  document.getElementById('loadMoreWrap').style.display=hideAnalytics?'none':'block';
-  document.getElementById('monthTabsWrap').innerHTML=(hideAnalytics||compareMode||!data)?'':renderMonthDropdown(data);
-  document.getElementById('loadMoreWrap').innerHTML=(hideAnalytics||!data)?'':renderLoadMoreBtn(data);
+  document.getElementById('monthTabsWrap').style.display=hideAnalytics?'none':'flex';
+  const showMetaHistory=!hideAnalytics&&meta&&platFilter!=='tt';
+  document.getElementById('loadMoreWrap').style.display=showMetaHistory?'block':'none';
+  document.getElementById('monthTabsWrap').innerHTML=(hideAnalytics||!data)?'':renderMonthDropdown(data);
+  document.getElementById('loadMoreWrap').innerHTML=showMetaHistory?renderLoadMoreBtn(meta):'';
   if(publisherMode){
-    document.getElementById('subLine').textContent='Publicación programada · Facebook e Instagram';
-    viewProgramador(data);
+    document.getElementById('subLine').textContent='Publicación programada · Facebook, Instagram y TikTok (asistido)';
+    viewProgramador(meta);
     return;
   }
   if(!data){ body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Sin datos</h3></div>`; return; }
   const nFb=data.posts.filter(p=>p._plat==='FB').length, nIg=data.posts.filter(p=>p._plat==='IG').length;
   const loadNote=data.metricsLoading?' · ⏳ completando alcance y views':data.fromCache?' · ⚡ datos guardados':'';
-  document.getElementById('subLine').textContent=`${loadedPeriodLabel(data)} · 📘 ${nFb} posts · ${fmt(data.fans)} seg.${data.hasIG?` | 📸 ${nIg} posts · ${fmt(data.igFans)} seg.`:''}${loadNote}`;
+  const metaLine=meta?`${loadedPeriodLabel(meta)} de Meta · 📘 ${nFb} posts · ${fmt(data.fans)} seg.${data.hasIG?` | 📸 ${nIg} posts · ${fmt(data.igFans)} seg.`:''}${loadNote}`:'';
+  const tiktokLine=tiktok?`🎵 TikTok Studio · ${tiktok.posts.length} videos importados`:'';
+  document.getElementById('subLine').textContent=([platFilter==='tt'?'':metaLine,tiktokLine].filter(Boolean)).join(' | ');
   if(currentView==='resumen') viewResumen(data);
   else if(currentView==='comparar') viewComparar(data);
   else if(currentView==='formatos') viewFormatos(data);
@@ -208,4 +237,4 @@ document.getElementById('tkModal').addEventListener('click',function(e){if(e.tar
 document.getElementById('tkInput').addEventListener('keydown',e=>{if(e.key==='Enter')saveTK();});
 document.getElementById('rptModal').addEventListener('click',function(e){if(e.target===this)this.style.display='none';});
 document.getElementById('linkModal').addEventListener('click',function(e){if(e.target===this)closeLinkModal();});
-let _rt;window.addEventListener('resize',()=>{clearTimeout(_rt);_rt=setTimeout(()=>{if(currentPage&&cache[currentPage.id])renderView();},250);});
+let _rt;window.addEventListener('resize',()=>{clearTimeout(_rt);_rt=setTimeout(()=>{if(currentPage&&(cache[currentPage.id]||LS.tiktok[currentPage.id]))renderView();},250);});

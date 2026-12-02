@@ -1,4 +1,5 @@
 // ════════ CHARTS ════════
+const PLATFORM_BAR_COLORS={FB:'#1877F2',IG:'#E1306C',TT:'#007d78'};
 function setupCanvas(c,W,H){ const dpr=window.devicePixelRatio||1; c.width=W*dpr;c.height=H*dpr;c.style.width=W+'px';c.style.height=H+'px'; c.getContext('2d').scale(dpr,dpr); }
 
 function drawTimeline(posts,id){
@@ -6,8 +7,8 @@ function drawTimeline(posts,id){
   const W=Math.max(220,(c.parentElement?.clientWidth||320)-36),H=200; setupCanvas(c,W,H);
   const sorted=[...posts].sort((a,b)=>a._dt-b._dt);
   const mixed=platFilter==='todos';
-  const colors=mixed?sorted.map(p=>p._plat==='IG'?'#E1306C':'#1877F2'):'#111111';
-  barChartLabeled(c.getContext('2d'),W,H,sorted.map(p=>p._eng),sorted.map(p=>`${String(p._dt.getDate()).padStart(2,'0')}/${String(p._dt.getMonth()+1).padStart(2,'0')}/${String(p._dt.getFullYear()).slice(-2)}`),colors,sorted.map(p=>p._paid),null,{platforms:mixed});
+  const colors=mixed?sorted.map(p=>PLATFORM_BAR_COLORS[p._plat]||'#111111'):platFilter==='tt'?PLATFORM_BAR_COLORS.TT:'#111111';
+  barChartLabeled(c.getContext('2d'),W,H,sorted.map(p=>p._eng),sorted.map(p=>`${String(p._dt.getDate()).padStart(2,'0')}/${String(p._dt.getMonth()+1).padStart(2,'0')}/${String(p._dt.getFullYear()).slice(-2)}`),colors,sorted.map(p=>p._paid),null,{platforms:mixed,tiktok:sorted.some(p=>p._plat==='TT')});
 }
 
 function drawBars(posts,id,metricKey='_eng',maxOverride=null,orderMode='chronological'){
@@ -15,8 +16,8 @@ function drawBars(posts,id,metricKey='_eng',maxOverride=null,orderMode='chronolo
   const sorted=orderComparePosts(posts,metricKey,orderMode);
   const W=Math.max(220,(c.parentElement?.clientWidth||320)-36),H=220; setupCanvas(c,W,H);
   const mixed=platFilter==='todos';
-  const colors=mixed?sorted.map(p=>p._plat==='IG'?'#E1306C':p._plat==='FB'?'#1877F2':'#111111'):'#111111';
-  barChartLabeled(c.getContext('2d'),W,H,sorted.map(p=>p[metricKey]||0),sorted.map(p=>`${String(p._dt.getDate()).padStart(2,'0')}/${String(p._dt.getMonth()+1).padStart(2,'0')}/${String(p._dt.getFullYear()).slice(-2)}`),colors,sorted.map(p=>p._paid),maxOverride,{platforms:mixed});
+  const colors=mixed?sorted.map(p=>PLATFORM_BAR_COLORS[p._plat]||'#111111'):platFilter==='tt'?PLATFORM_BAR_COLORS.TT:'#111111';
+  barChartLabeled(c.getContext('2d'),W,H,sorted.map(p=>p[metricKey]||0),sorted.map(p=>`${String(p._dt.getDate()).padStart(2,'0')}/${String(p._dt.getMonth()+1).padStart(2,'0')}/${String(p._dt.getFullYear()).slice(-2)}`),colors,sorted.map(p=>p._paid),maxOverride,{platforms:mixed,tiktok:sorted.some(p=>p._plat==='TT')});
 }
 
 function orderComparePosts(posts,metricKey='_eng',orderMode='chronological'){
@@ -29,7 +30,8 @@ function orderComparePosts(posts,metricKey='_eng',orderMode='chronological'){
 }
 
 function barChartLabeled(ctx,W,H,data,labels,colors,paidArr,maxOverride=null,legend={}){
-  const pad={t:legend.platforms?30:12,b:30,l:38,r:8},cW=W-pad.l-pad.r,cH=H-pad.t-pad.b;
+  const twoLines=legend.platforms&&legend.tiktok&&W<300;
+  const pad={t:twoLines?44:legend.platforms?30:12,b:30,l:38,r:8},cW=W-pad.l-pad.r,cH=H-pad.t-pad.b;
   const max=Math.max(maxOverride||0,...data,1),count=Math.max(data.length,1);
   const bW=Math.max(4,Math.min(26,cW/count-3)),gap=cW/count;
   const labelStep=Math.max(1,Math.ceil(data.length/8));
@@ -39,18 +41,19 @@ function barChartLabeled(ctx,W,H,data,labels,colors,paidArr,maxOverride=null,leg
     const x=pad.l+i*gap+(gap-bW)/2,h=(v/max)*cH,y=pad.t+cH-h;
     const isPaid=Array.isArray(paidArr)&&paidArr[i];
     ctx.fillStyle=Array.isArray(colors)?(colors[i]||'#111111'):colors; ctx.globalAlpha=.88;
-    const r=Math.min(3,bW/2);
-    ctx.beginPath();ctx.moveTo(x,y+r);ctx.arcTo(x,y,x+r,y,r);ctx.arcTo(x+bW,y,x+bW,y+r,r);ctx.lineTo(x+bW,pad.t+cH);ctx.lineTo(x,pad.t+cH);ctx.closePath();ctx.fill();
+    ctx.fillRect(x,y,bW,h);
     ctx.globalAlpha=1;
     if(isPaid&&h>0){ctx.strokeStyle='#ff3d00';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x,y+1);ctx.lineTo(x+bW,y+1);ctx.stroke();}
     if(data.length<=8&&v>0){ctx.fillStyle='#444';ctx.font='8px JetBrains Mono';ctx.textAlign='center';ctx.fillText(fmt(v),x+bW/2,Math.max(pad.t+8,y-4));}
     if(i%labelStep===0||i===data.length-1){ctx.fillStyle='#8a8a8a';ctx.font='8px JetBrains Mono';ctx.textAlign='center';ctx.fillText(labels[i],x+bW/2,H-4);}
   });
   if(legend.platforms){
-    const items=[['#1877F2','FB'],['#E1306C','IG']];let x=pad.l;
+    const items=legend.tiktok?['FB','IG','TT']:['FB','IG'];let x=pad.l;
     ctx.font='9px JetBrains Mono';ctx.textAlign='left';
-    items.forEach(([color,label])=>{ctx.fillStyle=color;ctx.fillRect(x,6,8,8);ctx.fillStyle='#666';ctx.fillText(label,x+12,14);x+=42;});
-    ctx.strokeStyle='#ff3d00';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x,10);ctx.lineTo(x+12,10);ctx.stroke();ctx.fillStyle='#666';ctx.fillText('borde naranja = pagado',x+17,14);
+    items.forEach(label=>{ctx.fillStyle=PLATFORM_BAR_COLORS[label];ctx.fillRect(x,6,8,8);ctx.fillStyle='#666';ctx.fillText(label,x+12,14);x+=42;});
+    const paidY=twoLines?24:10;
+    if(twoLines) x=pad.l;
+    ctx.strokeStyle='#ff3d00';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x,paidY);ctx.lineTo(x+12,paidY);ctx.stroke();ctx.fillStyle='#666';ctx.fillText('borde naranja = pagado',x+17,paidY+4);
   }else if(Array.isArray(paidArr)&&paidArr.some(Boolean)){
     ctx.strokeStyle='#ff3d00';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(W-pad.r-96,pad.t+4);ctx.lineTo(W-pad.r-84,pad.t+4);ctx.stroke();ctx.fillStyle='#8a8a8a';ctx.font='9px JetBrains Mono';ctx.textAlign='left';ctx.fillText('= pagado',W-pad.r-79,pad.t+8);
   }

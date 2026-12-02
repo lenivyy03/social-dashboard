@@ -22,6 +22,9 @@ const { pathToFileURL } = require('node:url');
     if (String(url).includes('/api/posts?pageId=p1')) {
       return new Response(JSON.stringify({ posts: [{ id: 'post_1', status: 'scheduled' }] }), { status: 200 });
     }
+    if (String(url).endsWith('/api/posts/post_1/tiktok-done') && options.method === 'POST') {
+      return new Response(JSON.stringify({ post: { id: 'post_1', status: 'published', ttStatus: 'published' } }), { status: 200 });
+    }
     if (String(url).endsWith('/api/posts/post_1') && options.method === 'DELETE') {
       return new Response(JSON.stringify({ ok: true, id: 'post_1', status: 'cancelled' }), { status: 200 });
     }
@@ -41,8 +44,9 @@ const { pathToFileURL } = require('node:url');
   assert.equal(init.result.serverInfo.name, 'social-dashboard-publisher');
 
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 6);
+  assert.equal(list.result.tools.length, 7);
   assert(list.result.tools.some(t => t.name === 'schedule_post'));
+  assert(list.result.tools.some(t => t.name === 'mark_tiktok_published'));
 
   // Notificación sin id devuelve null
   assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
@@ -98,7 +102,16 @@ const { pathToFileURL } = require('node:url');
   });
   assert.equal(badExt.result.isError, true);
 
-  console.log('Scheduler MCP test OK: JSON-RPC 2.0, subida de archivo local y programación directa.');
+  const ttDone = await handle({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/call',
+    params: { name: 'mark_tiktok_published', arguments: { postId: 'post_1' } }
+  });
+  assert.equal(ttDone.result.isError, false);
+  assert.equal(ttDone.result.structuredContent.post.ttStatus, 'published');
+
+  console.log('Scheduler MCP test OK: JSON-RPC 2.0, subida de archivo local, TikTok asistido y programación directa.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

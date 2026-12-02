@@ -26,7 +26,7 @@ const COMPARE_CHART_METRICS={
   comments:{key:'_comments',label:'Comentarios',help:'Cantidad de comentarios por publicación'},
   shares:{key:'_shares',label:'Compartidos',help:'Veces que se compartió cada publicación'},
   reach:{key:'_reach',label:'Alcance',help:'Personas o cuentas alcanzadas'},
-  views:{key:'_vviews',label:'Reproducciones',help:'Views o plays registrados por Meta'}
+  views:{key:'_vviews',label:'Reproducciones',help:'Views o plays por publicación'}
 };
 
 const GOALS={
@@ -67,7 +67,12 @@ const LS={
   labDrafts:JSON.parse(localStorage.getItem('sd_lab_drafts')||'{}'),
   outcomes:JSON.parse(localStorage.getItem('sd_outcomes')||'{}'), // {postId:{messages,leads,sales,revenue}}
   metricSupport:JSON.parse(localStorage.getItem('sd_metric_support')||'{}'), // compatibilidad de métricas por página durante 24h
+  tiktok:JSON.parse(localStorage.getItem('sd_tiktok')||'{}'), // {pageId:{posts,overview}}
   publisher:loadPublisherConfig(),
+  saveTikTok(data){
+    localStorage.setItem('sd_tiktok',JSON.stringify(data));
+    this.tiktok=data;
+  },
   savePublisher(config){
     localStorage.setItem('sd_publisher_cfg',JSON.stringify(config));
     this.publisher=config;

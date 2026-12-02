@@ -55,15 +55,15 @@ export const TOOLS = [
   },
   {
     name: 'schedule_post',
-    description: 'Programa una publicación para Facebook y/o Instagram en cualquier fecha y hora. Si se pasan archivos locales (localFiles), los sube automáticamente a Cloudflare R2 antes de agendar. Por defecto activa autopublicación directa.',
+    description: 'Programa una publicación para Facebook, Instagram y/o TikTok (asistido) en cualquier fecha y hora. Si se pasan archivos locales (localFiles), los sube automáticamente a Cloudflare R2 antes de agendar. Facebook e Instagram se autopublican solos; TikTok queda listo con enlace descargable para publicar en TikTok Studio o móvil.',
     inputSchema: {
       type: 'object',
       properties: {
         pageId: { type: 'string', description: 'ID de la página de Facebook conectada (usa list_accounts para consultarlo).' },
         platforms: {
           type: 'array',
-          items: { type: 'string', enum: ['fb', 'ig'] },
-          description: 'Redes destino: ["fb"], ["ig"] o ["fb", "ig"].'
+          items: { type: 'string', enum: ['fb', 'ig', 'tt'] },
+          description: 'Redes destino: combinaciones de "fb", "ig" y "tt" (TikTok asistido).'
         },
         mediaType: {
           type: 'string',
@@ -104,7 +104,7 @@ export const TOOLS = [
         pageId: { type: 'string', description: 'Filtrar por página (opcional).' },
         status: {
           type: 'string',
-          enum: ['draft', 'scheduled', 'processing', 'published', 'partial', 'failed', 'cancelled'],
+          enum: ['draft', 'scheduled', 'processing', 'awaiting_manual', 'published', 'partial', 'failed', 'cancelled'],
           description: 'Filtrar por estado (opcional).'
         },
         limit: { type: 'number', description: 'Cantidad máxima de resultados (1-200).' }
@@ -122,7 +122,7 @@ export const TOOLS = [
         caption: { type: 'string' },
         scheduledAt: { type: 'string' },
         timezone: { type: 'string' },
-        platforms: { type: 'array', items: { type: 'string', enum: ['fb', 'ig'] } },
+        platforms: { type: 'array', items: { type: 'string', enum: ['fb', 'ig', 'tt'] } },
         approved: { type: 'boolean' },
         status: { type: 'string', enum: ['draft', 'scheduled'] }
       },
@@ -150,6 +150,19 @@ export const TOOLS = [
       type: 'object',
       properties: {
         postId: { type: 'string', description: 'ID de la publicación a publicar ahora.' }
+      },
+      required: ['postId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'mark_tiktok_published',
+    description: 'Marca como publicado en TikTok un post asistido y elimina el archivo temporal de R2 cuando todas las redes estén completas.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        postId: { type: 'string', description: 'ID de la publicación en la cola.' },
+        postUrl: { type: 'string', description: 'URL HTTPS del video publicado en TikTok (opcional).' }
       },
       required: ['postId'],
       additionalProperties: false
@@ -320,6 +333,14 @@ export function createPublisherClient(config = {}) {
     if (name === 'publish_post_now') {
       if (!args.postId) throw new Error('Falta postId.');
       return request(`/api/posts/${encodeURIComponent(args.postId)}/publish-now`, { method: 'POST' });
+    }
+    if (name === 'mark_tiktok_published') {
+      if (!args.postId) throw new Error('Falta postId.');
+      return request(`/api/posts/${encodeURIComponent(args.postId)}/tiktok-done`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args.postUrl ? { postUrl: args.postUrl } : {})
+      });
     }
     throw new Error(`Herramienta desconocida: ${name}`);
   }

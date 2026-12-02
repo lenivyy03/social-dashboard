@@ -26,7 +26,7 @@ function createDOM(){
   const nodes=new Map();
   let body,root;
   function resetComposer(){
-    this.elements={fb:node({checked:true}),ig:node({checked:false}),format:node({value:'text'}),
+    this.elements={fb:node({checked:true}),ig:node({checked:false}),tt:node({checked:false}),format:node({value:'text'}),
       caption:node(),date:node(),mediaUrls:node(),mediaFiles:node({files:[]}),autoPublish:node({checked:true})};
   }
   const makeBody=()=>node({
@@ -127,10 +127,11 @@ const context=vm.createContext({
       posts.push(post);
       return response({post},201);
     }
-    const [,id,suffix]=route.match(/^\/api\/posts\/([^/]+)(\/publish-now)?$/)||[];
+    const [,id,suffix]=route.match(/^\/api\/posts\/([^/]+)(\/publish-now|\/tiktok-done)?$/)||[];
     const post=posts.find(post=>post.id===id);
     assert(post,`Ruta inesperada ${method} ${route}`);
-    if(method==='POST'&&suffix){post.status='processing';return response({post});}
+    if(method==='POST'&&suffix==='/publish-now'){post.status='processing';return response({post});}
+    if(method==='POST'&&suffix==='/tiktok-done'){post.ttStatus='published';post.status='published';return response({post});}
     if(method==='PATCH'){
       assert.deepEqual(json,{approved:true,status:'scheduled'});
       post.status='scheduled';
@@ -280,7 +281,21 @@ async function main(){
   // Permite localhost/127.0.0.1 para wrangler dev pero rechaza http remoto
   assert.equal(run("publisherOrigin('http://127.0.0.1:8787/')"),'http://127.0.0.1:8787');
   assert.throws(()=>run("publisherOrigin('http://worker.example/')"),/HTTPS/);
-  console.log('Programador UI OK: respaldo sin credenciales, conexión, archivos, cola, acciones y carreras.');
+
+  // Flujo TikTok asistido: barra con descarga ?download=1, TikTok Studio y confirmar publicado
+  posts.push(preparePost('tt-ready','awaiting_manual',{
+    pageId:'page-b',platforms:['fb','tt'],fbStatus:'published',igStatus:'skipped',ttStatus:'ready',
+    mediaUrls:['https://worker.example/media/uploads%2Freel.mp4?exp=999&sig=abc']
+  }));
+  dom.part('Reload').emit('click');
+  await tick();
+  assert.match(dom.part('Queue').innerHTML,/Entrega asistida para TikTok/);
+  assert.match(dom.part('Queue').innerHTML,/download=1/);
+  assert.match(dom.part('Queue').innerHTML,/tiktok\.com\/tiktokstudio\/upload/);
+  await action('tt-ready','tiktok-done');
+  assert.equal(requests.at(-2).route,'/api/posts/tt-ready/tiktok-done');
+  assert.match(dom.part('QueueFeedback').textContent,/TikTok marcado como publicado/);
+  console.log('Programador UI OK: respaldo sin credenciales, conexión, archivos, cola, TikTok asistido, acciones y carreras.');
 }
 
 main().catch(error=>{console.error(error);process.exitCode=1;});
