@@ -33,7 +33,7 @@ jobs:
           curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js -o "$bundle"
 
           for test_file in tests/*.js; do
-            if [ "$test_file" = tests/excel-smoke.js ]; then
+            if [[ "$test_file" = tests/excel-smoke.js || "$test_file" = tests/tiktok-import.js ]]; then
               node "$test_file" "$bundle"
             else
               node "$test_file"

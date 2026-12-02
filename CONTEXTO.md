@@ -1,8 +1,8 @@
 # Social Dashboard — Estado e historial del proyecto
 
-Última actualización: **1 de diciembre de 2026**.
-Base revisada: rama `feature/scheduler-fb-ig`, con el Worker y MCP de `a6415f7`
-y la interfaz del Programador.
+Última actualización: **2 de diciembre de 2026**.
+Base revisada: rama `feature/tiktok-analytics-assisted`, con la importación local de
+TikTok Studio y el Programador de Facebook e Instagram.
 
 Este archivo reúne el trabajo implementado, las decisiones que deben conservarse y los
 pendientes conocidos para retomar el proyecto en otro chat, equipo o agente. El resumen
@@ -21,7 +21,7 @@ conversaciones anteriores ni a los datos privados del navegador.
 
 ## Producto y uso real
 
-Social Dashboard v5 es un dashboard de analítica de Facebook e Instagram para Angel
+Social Dashboard v5 es un dashboard de analítica de Facebook, Instagram y TikTok para Angel
 Ortega, social media manager en Hermosillo, Sonora. Sirve para revisar resultados por
 cliente, comparar publicaciones, preparar reportes y planear contenido con evidencia
 del histórico de cada cuenta.
@@ -48,6 +48,7 @@ es `v25.0`; esto describe el repositorio, no verifica cuál sea la versión más
 | `assets/js/state.js` | Estado global, objetivos y preferencias locales. |
 | `assets/js/utils.js` | Formatos, periodos, ER, percentiles y referencias históricas. |
 | `assets/js/storage.js` | Snapshots, caché IndexedDB e importación/exportación de respaldos. |
+| `assets/js/tiktok.js` | Importación de Content, Overview y Seguidores de TikTok Studio. |
 | `assets/js/meta-api.js` | Consultas a Meta, paginación, insights, seguidores y vínculos automáticos. |
 | `assets/js/charts.js` | Gráficas Canvas y controles de orden. |
 | `assets/js/views.js` | Resumen, comparaciones, formatos, análisis y vinculación manual. |
@@ -90,6 +91,8 @@ una decisión explícita sobre la arquitectura.
 - **Comparar Posts** permite elegir métrica, ordenar y comparar dos meses con sus
   tablas separadas. **Por fecha** muestra primero lo reciente; Resumen mantiene su
   línea temporal de antiguo a reciente. Las fechas de publicaciones incluyen el año.
+- **Periodo sin VS** usa el filtro general de mes en Comparar Posts. La comparación
+  VS usa los dos meses de sus propios controles.
 - Las piezas vinculadas de Facebook e Instagram se pueden combinar. Su marcado de
   pagado se aplica a las publicaciones originales, no a un ID sintético del grupo.
 - **Comparar Todas** usa hasta 15 publicaciones recientes disponibles por red, aprovecha
@@ -106,6 +109,23 @@ una decisión explícita sobre la arquitectura.
 - `_reach` puede conservar sustitutos históricos como impresiones o vistas; no asumir
   que ese campo siempre equivale a personas únicas, aunque algunas etiquetas heredadas
   digan «alcance real». El score es un percentil dentro de la misma red y formato.
+
+### Importación de TikTok Studio
+
+- **Importar CSV TikTok** acepta CSV y XLSX con encabezados en inglés o español.
+  Content actualiza videos por cliente e ID de TikTok. Si el archivo solo trae fecha
+  y título, ambos forman el identificador. Un CSV posterior que cambie el título
+  requiere el ID nativo para reconocer la misma pieza.
+- Los videos se guardan en `sd_tiktok` junto con las series diarias de Overview y
+  Seguidores. El respaldo v2 los combina por cliente, video y fecha. Los respaldos
+  v1 y v2 anteriores se siguen importando.
+- Las vistas leen TikTok junto con los posts en caché de Meta. TikTok necesita
+  alcance propio para entrar al ranking de ER.
+- Las horas sin zona se interpretan en la hora local del navegador. Las publicaciones
+  con solo fecha se incluyen en los totales y se omiten del mapa horario.
+- Excel agrega **TikTok** cuando el cliente tiene videos y los incluye también en
+  **General**. Overview muestra visualizaciones de cuenta y cifras de seguidores por
+  fecha en Resumen.
 
 ### Seguidores e históricos locales
 
@@ -167,10 +187,10 @@ una decisión explícita sobre la arquitectura.
 ### Reportes, Excel y respaldos
 
 - Reporte de texto **v5** con periodo, seguidores por red, filtros y metodología de ER.
-- Excel real `.xlsx` con cuatro pestañas: **Facebook, Instagram, General y Vinculadas**;
-  estilos, filtros y fechas reales de Excel. El periodo exportado refleja el cargado.
+- Excel real `.xlsx` con **Facebook, Instagram, General y Vinculadas** y una quinta
+  pestaña condicional para **TikTok**. Incluye estilos, filtros y fechas reales.
 - Respaldo JSON **v2** de todas las cuentas: pagado, vínculos, rechazos, personas,
-  borradores, resultados de negocio y ambos tipos de snapshots.
+  borradores, resultados de negocio, datos de TikTok y ambos tipos de snapshots.
 - Importación compatible con v1 y v2 que combina los datos locales; no es un borrado
   total. Se deduplican vínculos/rechazos y se actualizan marcas de los posts en caché.
 - Los respaldos excluyen tokens, la configuración y API Key del Worker, caché de
@@ -181,7 +201,7 @@ una decisión explícita sobre la arquitectura.
 - **Pagado/orgánico:** marcado manual; no inferir pauta por outliers.
 - **Vinculación FB + IG:** automático solo para el mismo día calendario; con uno o más
   días de diferencia, sugerir y pedir confirmación manual. Conservar rechazos y `auto`.
-- **Excel:** conservar las cuatro pestañas; CSV no satisface ese requisito.
+- **Excel:** conservar las cuatro pestañas base y agregar TikTok si hay videos.
 - **Diseño:** fondo claro, bordes negros, sin redondeados, sin gradientes ni glassmorphism;
   acento naranja `#ff3d00`, FB `#1877F2`, IG `#E1306C`. Space Grotesk para títulos y
   JetBrains Mono para el resto; ambas se cargan desde Google Fonts.
@@ -252,6 +272,11 @@ que se eliminó al terminar. La prueba de interfaz simuló las respuestas del Wo
 También se comprobó en Chrome el envío del formulario con un Worker simulado y los
 estilos y el desbordamiento horizontal de los controles a 390 y 1366 px.
 
+El 2 de diciembre de 2026, Node.js v26.8.1 validó la sintaxis y pasó los 17 scripts.
+La prueba de TikTok reabrió el Excel exportado y verificó contenido, estilos numéricos
+y la quinta pestaña condicional. Chrome probó la importación CSV, el subtab y la
+limpieza por cliente con archivos de prueba a 390 y 1366 px.
+
 ## Pendientes y límites conocidos
 
 - **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
@@ -259,8 +284,8 @@ estilos y el desbordamiento horizontal de los controles a 390 y 1366 px.
   enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
 - **Programador:** pendiente de validación con un Worker desplegado y cuentas reales
   de Facebook e Instagram.
-- **TikTok:** existen páginas legales para preparación de sandbox; el dashboard revisado
-  no tiene un módulo de conexión, analítica o publicación de TikTok implementado.
+- **TikTok:** la opción semiautomática y la conexión con Sandbox quedan pendientes.
+  El importador manual se verificó con archivos de prueba.
 - **Histórico:** no se reconstruyen capturas de 24/72 horas pasadas; la maduración depende
   de observaciones efectivamente guardadas al consultar métricas.
 - **Disponibilidad de Meta:** permisos, formato y depreciaciones pueden dejar métricas

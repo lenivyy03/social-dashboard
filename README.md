@@ -16,6 +16,7 @@ o [CLAUDE.md](CLAUDE.md). Actualizar el contexto al cerrar cambios en el proyect
 - Diagnóstico automático de métricas disponibles y depreciadas.
 - Vinculación de una misma pieza publicada en ambas redes.
 - Exportación Excel con pestañas separadas.
+- Importación de videos y datos diarios de TikTok Studio por cliente.
 - Snapshots diarios de seguidores y snapshots individuales por publicación.
 - Buyer personas guardados por cliente.
 - Laboratorio de contenido con objetivos configurables y paquete para Codex.
@@ -26,6 +27,15 @@ o [CLAUDE.md](CLAUDE.md). Actualizar el contexto al cerrar cambios en el proyect
 
 - La carga inicial abarca el mes actual y los tres anteriores. **Cargar periodo** amplía ese rango con 1, 3, 6, 12 o 24 meses adicionales, o recorre todo el historial que devuelve Meta. El periodo ampliado se conserva mientras siga vigente la caché local.
 - En **Comparar Posts**, la opción **Por fecha** ordena las barras y las tablas de más reciente a más antiguo. Los controles superiores seleccionan la métrica y el orden. La gráfica temporal de **Resumen** conserva el orden de antiguo a reciente.
+- En **Comparar Posts**, **Periodo sin VS** aplica el filtro de mes. Al elegir dos meses, las tablas VS usan esos dos periodos.
+
+### TikTok Studio
+
+1. Selecciona el cliente y usa **🎵 Importar CSV TikTok** para abrir un CSV o XLSX de TikTok Studio.
+2. Usa **Content** para importar videos. Usa **Overview** o **Seguidores** para ver visualizaciones diarias y cifras de seguidores en **Resumen**.
+3. El subtab **🎵 TikTok** aparece cuando hay videos. El Excel incluye entonces una hoja **TikTok** y el respaldo JSON conserva los datos importados por cliente.
+
+Reimportar actualiza los videos que coinciden por ID o enlace. Si el archivo solo trae fecha y texto, el dashboard usa ambos campos para identificar el video. **Limpiar TikTok** elimina los videos y los datos diarios importados del cliente actual.
 - El eje de las gráficas de publicaciones incluye día, mes y año corto. Al comparar meses de años distintos, los encabezados resaltan el año.
 
 ## Uso local
@@ -70,6 +80,7 @@ assets/
     charts.js      Gráficas Canvas
     views.js       Vistas de analítica
     reports.js     Reportes y exportación Excel
+    tiktok.js      Importación local de TikTok Studio
     laboratory.js Buyer personas y Laboratorio
     scheduler.js  Conexión al Worker, formulario y cola de publicaciones
     app.js         Navegación e inicio de la aplicación
@@ -94,7 +105,7 @@ GitHub Pages sirve la rama `main` desde la raíz. `index.html` debe permanecer c
 
 ## Verificación
 
-Desde la raíz del repositorio, ejecuta las pruebas con Node.js. La prueba de Excel recibe la misma librería que carga `index.html`.
+Desde la raíz del repositorio, ejecuta las pruebas con Node.js. Las pruebas de Excel y TikTok reciben la misma librería que carga `index.html`.
 
 ```sh
 (
@@ -108,7 +119,7 @@ Desde la raíz del repositorio, ejecuta las pruebas con Node.js. La prueba de Ex
     -o "$directorio_pruebas/xlsx.bundle.js" || exit 1
 
   for prueba in tests/*.js; do
-    if [ "$prueba" = tests/excel-smoke.js ]; then
+    if [ "$prueba" = tests/excel-smoke.js ] || [ "$prueba" = tests/tiktok-import.js ]; then
       node "$prueba" "$directorio_pruebas/xlsx.bundle.js" || exit 1
     else
       node "$prueba" || exit 1

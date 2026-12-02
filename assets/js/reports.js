@@ -1,7 +1,9 @@
 // ════════ REPORT ════════
 function genReport(pageId){
-  const data=cache[pageId]; if(!data?.posts?.length) return;
-  const posts=typeof P==='function'?P(data):data.posts;
+  const data=cache[pageId]||{};
+  const all=analyticsPosts(data,pageId);
+  if(!all.length) return;
+  const posts=typeof P==='function'?P(data,pageId):all;
   if(!posts.length) return alert('No hay publicaciones en el filtro actual para generar el reporte.');
   const {fans,igFans,hasIG}=data; const page=pages.find(p=>p.id===pageId);
   const org=posts.filter(p=>!p._paid), paid=posts.filter(p=>p._paid);
@@ -15,17 +17,28 @@ function genReport(pageId){
   const dayEng=[0,0,0,0,0,0,0],dayCnt=[0,0,0,0,0,0,0];
   org.forEach(p=>{const d=p._dt.getDay();dayEng[d]+=p._eng;dayCnt[d]++;});
   const dayAvg=dayEng.map((v,i)=>dayCnt[i]?Math.round(v/dayCnt[i]):0);
-  const periodText=monthFilter?(typeof monthLabel==='function'?monthLabel(monthFilter):monthFilter):loadedPeriodLabel(data);
-  const platText=platFilter==='fb'?'Solo Facebook':platFilter==='ig'?'Solo Instagram':'Facebook + Instagram';
-  const followersLine=`Seguidores FB: ${fmt(fans)}${hasIG?` | Seguidores IG: ${fmt(igFans)}`:''}`;
+  const tt=posts.filter(p=>p._plat==='TT');
+  const hasMeta=!!cache[pageId];
+  const periodText=monthFilter?(typeof monthLabel==='function'?monthLabel(monthFilter):monthFilter):platFilter==='tt'?'Historial importado':loadedPeriodLabel(data)+(tt.length?' de Meta + historial importado':'');
+  const networkNames=[hasMeta?'Facebook':'',hasIG?'Instagram':'',tt.length?'TikTok':''].filter(Boolean);
+  const platText={fb:'Solo Facebook',ig:'Solo Instagram',tt:'Solo TikTok'}[platFilter]||networkNames.join(' + ');
+  const followersLine=platFilter==='tt'||!hasMeta?'Fuente: TikTok Studio':`Seguidores FB: ${fmt(fans)}${hasIG?` | Seguidores IG: ${fmt(igFans)}`:''}`;
+  const ttSummary=tt.length?`\n--- TIKTOK STUDIO ---\n${[
+    ['_vviews','Visualizaciones de videos',values=>fmt(values.reduce((sum,value)=>sum+value,0))],
+    ['_avgWatchTime','Tiempo de visualización promedio por video',values=>avg(values).toFixed(2)+' s'],
+    ['_fullWatchRate','Visualización completa promedio por video',values=>avg(values).toFixed(2)+'%']
+  ].map(([key,label,format])=>{
+    const values=tt.map(post=>post[key]).filter(value=>value!=null);
+    return `${label}: ${values.length?`${format(values)} (${values.length}/${tt.length} videos con dato)`:'N/D'}`;
+  }).join('\n')}\n`:'';
   const report=`=== REPORTE SOCIAL MEDIA (v5) ===
 Página: ${page?.name||pageId}
 Fecha: ${fmtDate(new Date())}
 Filtro activo: ${periodText} · ${platText}
 ${followersLine}
-Posts en reporte: ${posts.length} — FB: ${posts.filter(p=>p._plat==='FB').length}, IG: ${posts.filter(p=>p._plat==='IG').length} (${org.length} orgánicos, ${paid.length} pagados marcados)
+Posts en reporte: ${posts.length} — FB: ${posts.filter(p=>p._plat==='FB').length}, IG: ${posts.filter(p=>p._plat==='IG').length}${tt.length?`, TT: ${tt.length}`:''} (${org.length} orgánicos, ${paid.length} pagados marcados)
 Engagement Rate ORGÁNICO comparable: ${erOrg}${erOrg==='N/D'?'':'%'}
-Metodología ER: alcance real; si falta, snapshot de seguidores de la fecha (estimado); si ambos faltan, se excluye.
+Metodología ER: alcance real; en Meta, si falta, snapshot de seguidores de la fecha (estimado). Se excluyen publicaciones sin base válida.
 Posts excluidos por falta de datos: ${excluded.length}
 
 --- TOP 3 ORGÁNICOS ---
@@ -34,7 +47,7 @@ ${top.length?top.map((row,i)=>{const p=row.post;return `${i+1}. [${p._plat}/${p.
 
 --- RENDIMIENTO POR FORMATO ---
 ${fmtLines}
-
+${ttSummary}
 --- ENGAGEMENT POR DIA (organico) ---
 ${DAYS.map((d,i)=>`  ${d}: ${dayCnt[i]} posts, ${dayAvg[i]} eng promedio`).join('\n')}
 
@@ -83,7 +96,10 @@ function styledExcelSheet(title,subtitle,headers,rows){
     for(let c=0;c<=lastCol;c++){
       const cell=ws[XLSX.utils.encode_cell({r,c})]; if(!cell) continue;
       cell.s=isTotal?totalStyle:bodyStyle(index%2===1);
-      if(cell.t==='n') cell.s={...cell.s,numFmt:'#,##0',alignment:{...cell.s.alignment,horizontal:'right'}};
+      if(cell.t==='n'){
+        const numFmt=headers[c]==='Visualización completa'?'0.00%':headers[c]==='Tiempo medio (s)'?'0.00':'#,##0';
+        cell.s={...cell.s,numFmt,alignment:{...cell.s.alignment,horizontal:'right'}};
+      }
       if(cell.t==='d') cell.s={...cell.s,numFmt:'dd/mm/yyyy',alignment:{...cell.s.alignment,horizontal:'center'}};
     }
     ws['!rows'][r]={hpt:isTotal?22:34};
@@ -103,20 +119,21 @@ function styledExcelSheet(title,subtitle,headers,rows){
 }
 
 function exportXLSX(pageId){
-  const data=cache[pageId]; if(!data?.posts?.length) return alert('Sin datos.');
+  const data=cache[pageId]||{};
+  const all=[...analyticsPosts(data,pageId)].sort((a,b)=>b._dt-a._dt); // más reciente primero
+  if(!all.length) return alert('Sin datos.');
   if(typeof XLSX==='undefined') return alert('La librería de Excel no cargó (revisa tu conexión a internet) — intenta de nuevo.');
 
-  const all=[...data.posts].sort((a,b)=>b._dt-a._dt); // más reciente primero
-  const fb=all.filter(p=>p._plat==='FB'), ig=all.filter(p=>p._plat==='IG');
-  const byId={}; all.forEach(p=>{byId[p.id]=p;});
+  const fb=all.filter(p=>p._plat==='FB'), ig=all.filter(p=>p._plat==='IG'),tt=all.filter(p=>p._plat==='TT');
+  const byId={}; (data.posts||[]).forEach(p=>{byId[p.id]=p;});
   const pairsHere=LS.pairs.filter(pr=>byId[pr.fb]&&byId[pr.ig])
     .sort((a,b)=>Math.max(byId[b.fb]._dt,byId[b.ig]._dt)-Math.max(byId[a.fb]._dt,byId[a.ig]._dt));
 
   const rowOf=(p,withRed)=>{
     const row={};
     if(withRed) row['Red']=p._plat;
-    row['Fecha']=new Date(p.created_time);
-    row['Hora']=String(p._dt.getHours()).padStart(2,'0')+':00';
+    row['Fecha']=p._dt;
+    row['Hora']=p._hasPostTime===false?'':String(p._dt.getHours()).padStart(2,'0')+':00';
     row['Día']=DAYS[p._dt.getDay()];
     row['Formato']=p._fmt;
     row['Pagado']=p._paid?'SI':'NO';
@@ -124,11 +141,11 @@ function exportXLSX(pageId){
     row['Likes']=p._likes;
     row['Comentarios']=p._comments;
     row['Compartidos']=p._shares;
-    row['Guardados']=p._saved||0;
+    row['Guardados']=p._plat==='TT'?'':p._saved||0;
     row['Engagement']=p._eng;
-    row['Alcance']=p._reach||0;
-    row['Impresiones']=p._impr||0;
-    row['VideoViews']=p._vviews||0;
+    row['Alcance']=p._plat==='TT'?p._reach:p._reach||0;
+    row['Impresiones']=p._plat==='TT'?'':p._impr||0;
+    row['VideoViews']=p._plat==='TT'?p._vviews:p._vviews||0;
     return row;
   };
   const totalRow=(label,arr,withRed)=>{
@@ -146,7 +163,7 @@ function exportXLSX(pageId){
   const wb=XLSX.utils.book_new();
   const pageName=pages.find(p=>p.id===pageId)?.name||'Social Dashboard';
   const months=loadedMonthCount(data);
-  const periodLabel=loadedPeriodLabel(data).toLowerCase();
+  const periodLabel=tt.length?(data.posts?.length?`${loadedPeriodLabel(data).toLowerCase()} de Meta + TikTok importado`:'TikTok importado'):loadedPeriodLabel(data).toLowerCase();
   const generated=`Ventana: ${periodLabel} · ${all.length} publicaciones · Generado el ${fmtDate(new Date())}`;
   const baseHeaders=Object.keys(rowOf(all[0],false));
   const generalHeaders=Object.keys(rowOf(all[0],true));
@@ -179,8 +196,17 @@ function exportXLSX(pageId){
   const linkHeaders=['FechaFB','FechaIG','Formato','TextoFB','TextoIG','LikesFB','LikesIG','LikesTotal','ComentariosTotal','CompartidosTotal','GuardadosTotal','EngagementTotal','AlcanceTotal','VideoViewsTotal'];
   XLSX.utils.book_append_sheet(wb,styledExcelSheet(`${pageName} · PIEZAS VINCULADAS`,generated,linkHeaders,linkRows),'Vinculadas');
 
-  wb.Props={Title:`Reporte social de ${pageName} · ${periodLabel}`,Subject:`Analítica de Facebook e Instagram · ${periodLabel}`,Author:'social.dashboard',CreatedDate:new Date()};
+  if(tt.length){
+    const ttHeaders=[...baseHeaders.filter(header=>header!=='Guardados'&&header!=='Impresiones'),'Tiempo medio (s)','Visualización completa'];
+    const ttRows=tt.map(post=>({...rowOf(post,false),'Tiempo medio (s)':post._avgWatchTime,
+      'Visualización completa':post._fullWatchRate==null?'':post._fullWatchRate/100}));
+    ttRows.push(totalRow('TOTAL TIKTOK',tt,false));
+    XLSX.utils.book_append_sheet(wb,styledExcelSheet(`${pageName} · TIKTOK`,`TikTok Studio · ${tt.length} videos · Generado el ${fmtDate(new Date())}`,ttHeaders,ttRows),'TikTok');
+  }
+
+  wb.Props={Title:`Reporte social de ${pageName} · ${periodLabel}`,Subject:`Analítica social · ${periodLabel}`,Author:'social.dashboard',CreatedDate:new Date()};
   const periodFile=data.allHistoryLoaded?'historial_completo':`ultimos_${months}_meses`;
-  const fname=`${pageName.replace(/[^a-z0-9áéíóúñ]+/gi,'_')}_${periodFile}_${new Date().toISOString().slice(0,10)}.xlsx`;
+  const exportPeriod=tt.length?(data.posts?.length?`${periodFile}_y_tiktok`:'tiktok'):periodFile;
+  const fname=`${pageName.replace(/[^a-z0-9áéíóúñ]+/gi,'_')}_${exportPeriod}_${new Date().toISOString().slice(0,10)}.xlsx`;
   XLSX.writeFile(wb,fname,{bookType:'xlsx',cellStyles:true,compression:true});
 }
