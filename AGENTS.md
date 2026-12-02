@@ -67,21 +67,24 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   `effective_object_story_id` del creativo, cuando exista, para vincularlo con la
   publicación de Facebook. La tarea sigue pendiente y el marcado de pagado es manual.
 
-## Programador de Facebook e Instagram
+## Programador de Facebook, Instagram y TikTok asistido
 
 - `publisher/worker/` atiende el dashboard y `publisher/mcp/server.mjs`. El Worker
   guarda la cola y los tokens de página cifrados en D1, sube media temporal a R2
-  y usa Cron para publicar y continuar el procesamiento de Instagram.
+  (hasta 300 MB con subida multiparte >50 MB) y usa Cron para publicar en Meta y
+  continuar el procesamiento de Instagram.
 - El Programador usa hora de Hermosillo y admite texto en Facebook, imagen, carrusel,
-  video y Reel. Instagram requiere una cuenta Business vinculada. Para sincronizar
-  páginas, el token de Meta requiere también `pages_manage_posts` e
+  video y Reel. Instagram requiere una cuenta Business vinculada. TikTok (`tt`) opera
+  en modo asistido (PC y celular): conserva el archivo en R2 con enlace de descarga
+  (`?download=1`), botón para copiar caption y enlace a TikTok Studio hasta confirmar
+  con `POST /api/posts/:id/tiktok-done` (o `mark_tiktok_published` en MCP). Para
+  sincronizar páginas, el token de Meta requiere también `pages_manage_posts` e
   `instagram_content_publish`. El despliegue se describe en `publisher/README.md`.
 - La conexión vive en `sd_publisher_cfg` dentro de `localStorage`. Los secretos del
   Worker se configuran en Cloudflare. Nunca exportar `LS.publisher` ni tokens en el
   respaldo JSON v2 y nunca guardar credenciales reales en Git.
 - Las operaciones de la interfaz quedan ligadas a la página, el token y el montaje
   que las originaron. La cola se actualiza tras cada acción y con **Actualizar cola**.
-  La integración de TikTok con Sandbox sigue pendiente.
 
 ## Métricas de Meta — historial de depreciaciones (IMPORTANTE, cambia seguido)
 Meta mata métricas de insights cada pocos meses sin avisar mucho. Esto YA nos pasó dos

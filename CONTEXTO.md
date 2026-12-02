@@ -2,7 +2,7 @@
 
 Última actualización: **2 de diciembre de 2026**.
 Base revisada: rama `feature/tiktok-analytics-assisted`, con la importación local de
-TikTok Studio y el Programador de Facebook e Instagram.
+TikTok Studio y el Programador de Facebook, Instagram y TikTok asistido (Opción B).
 
 Este archivo reúne el trabajo implementado, las decisiones que deben conservarse y los
 pendientes conocidos para retomar el proyecto en otro chat, equipo o agente. El resumen
@@ -163,26 +163,35 @@ una decisión explícita sobre la arquitectura.
 - Las actualizaciones asíncronas del histórico comprueban cuenta y elemento activo
   antes de escribir en la interfaz para evitar resultados de una vista anterior.
 
-### Programador de Facebook e Instagram
+### Programador de Facebook, Instagram y TikTok asistido
 
 - La pestaña **📅 Programador** funciona por página con un Worker opcional que también
-  atiende al MCP. La cola y los tokens de página cifrados con AES-GCM se guardan en D1.
-  Los archivos subidos se sirven a Meta por HTTPS desde R2 con una firma temporal.
+  atiende al MCP (`social_publisher`). La cola y los tokens de página cifrados con AES-GCM
+  se guardan en D1. Los archivos subidos se sirven por HTTPS desde R2 con una firma temporal
+  (y descarga directa con `?download=1`).
 - **Probar conexión** guarda la URL y API Key en `sd_publisher_cfg` y consulta `/health`
   y `/api/accounts`. **Sincronizar páginas con el Worker** envía el token de Meta para
   conectar las páginas autorizadas. Se muestra si la página activa está sincronizada
   y tiene Instagram Business vinculado.
 - El formulario envía la hora local de Hermosillo al Worker, que la convierte a UTC.
   Con autopublicación se agenda para el Cron. Al desactivarla, queda en borrador hasta
-  aprobarla. Para la media admite archivos de hasta 100 MB o URLs públicas HTTPS.
-- La cola se filtra por estado y muestra el origen (IA o Dashboard), los destinos,
-  sus estados y errores. Se puede publicar de inmediato, aprobar, reintentar o cancelar
-  según el estado. Mientras el Cron procesa una pieza, la interfaz permite consultar su
-  estado. La navegación descarta respuestas obsoletas y detiene las subidas pendientes
-  antes de crear una publicación si se dejó el formulario.
+  aprobarla. Para la media admite archivos de hasta **300 MB** (subida directa ≤50 MB y
+  subida multiparte por bloques de 25 MB para archivos >50 MB) o URLs públicas HTTPS.
+- **TikTok (modo asistido — Opción B):** al seleccionar **TikTok (asistido)** (`platforms`
+  con `"tt"`), Facebook e Instagram se autopublican por Cron mientras TikTok pasa a estado
+  `awaiting_manual` (`ttStatus: "ready"`). La tarjeta muestra una barra de entrega asistida
+  (PC y celular) con **⬇ Descargar archivo** (`?download=1`), **📋 Copiar caption**,
+  **↗ Abrir TikTok Studio** y **✓ Marcar publicado en TikTok** (`POST /api/posts/:id/tiktok-done`
+  o herramienta MCP `mark_tiktok_published`). Si TikTok se marca publicado antes de la hora
+  de Facebook/Instagram, Meta conserva su horario original y el archivo R2 no se borra hasta
+  que todas las redes concluyan.
+- La cola se filtra por estado (incluyendo **Listo para TikTok**) y muestra el origen
+  (IA o Dashboard), los destinos, sus estados y errores. Se puede publicar de inmediato,
+  aprobar, reintentar, marcar TikTok publicado o cancelar según el estado. La navegación
+  descarta respuestas obsoletas y detiene/aborta las subidas pendientes si se dejó el formulario.
 - Se elimina la media asociada en R2 tras publicar en todos los destinos o cancelar.
-  Los enlaces de subida vencen a los 35 días. El Worker actual carece de una ruta para
-  limpiar archivos huérfanos si la subida termina pero la creación se interrumpe.
+  Los enlaces de subida vencen a los 35 días y el bucket cuenta con regla de ciclo de vida
+  de 36 días para limpieza automática de archivos huérfanos.
 
 ### Reportes, Excel y respaldos
 
@@ -228,11 +237,13 @@ una decisión explícita sobre la arquitectura.
 | 1 dic 2026 | Corrección de carrera al mostrar snapshots y respaldo `fan_count` en Comparar Todas. | `e11786d` |
 | 1 dic 2026 | Creación de este contexto consolidado y enlaces desde README, AGENTS y CLAUDE. | Commit de incorporación de `CONTEXTO.md`. |
 | 1 dic 2026 | Worker y MCP de publicación para Facebook e Instagram. | `a6415f7` |
-| 1 dic 2026 | Interfaz del Programador, pruebas de UI y actualización de términos y privacidad. | Rama `feature/scheduler-fb-ig`. |
+| 1 dic 2026 | Interfaz del Programador, pruebas de UI y actualización de términos y privacidad. | `802b3d1` (PR #3) |
+| 2 dic 2026 | Subida multiparte R2 hasta 300 MB, despliegue real en Cloudflare (D1 + R2 + Worker + 6 cuentas), MCP global y skill `social-publisher`. | `56f11a2` (PR #4), `4909fa2` |
+| 2 dic 2026 | Importador local de TikTok Studio (CSV/XLSX) y entrega asistida de TikTok (Opción B) en Worker, MCP y Programador. | `7ba11c1` y rama `feature/tiktok-analytics-assisted` |
 
 ## Verificación y cobertura existente
 
-Hay 16 scripts de regresión ejecutables con Node.js:
+Hay 17 scripts de regresión ejecutables con Node.js:
 
 | Prueba | Cobertura principal |
 | --- | --- |
@@ -249,9 +260,10 @@ Hay 16 scripts de regresión ejecutables con Node.js:
 | `tests/laboratory-rules.js` | Objetivos y disponibilidad del benchmark. |
 | `tests/snapshot-maturation.js` | Ventanas, variaciones, muestras y actualizaciones asíncronas. |
 | `tests/bugfixes-regression.js` | Respaldos, piezas combinadas, reportes y paginación. |
-| `tests/scheduler-worker.js` | API del Worker, autenticación, cola, media y publicación. |
-| `tests/scheduler-mcp.js` | Herramientas del MCP y contrato con el Worker. |
-| `tests/scheduler-ui.js` | Configuración local, exclusión del respaldo, sincronización, subida, cola, acciones y cambios de página o pestaña. |
+| `tests/scheduler-worker.js` | API del Worker, autenticación, cola, R2 multiparte 300 MB, publicación FB+IG y TikTok asistido. |
+| `tests/scheduler-mcp.js` | Las 7 herramientas del MCP (incluida `mark_tiktok_published`) y contrato con el Worker. |
+| `tests/scheduler-ui.js` | Configuración local, exclusión del respaldo, sincronización, subida, cola, barra asistida TikTok, acciones y carreras. |
+| `tests/tiktok-import.js` | Importación CSV/XLSX de TikTok Studio, respaldo v2, filtros, vistas y Excel de 4/5 hojas. |
 
 `README.md` contiene el comando completo de verificación, incluida la descarga temporal
 de la librería Excel. La comprobación de sintaxis incluye el Publisher:
@@ -282,10 +294,10 @@ limpieza por cliente con archivos de prueba a 390 y 1366 px.
 - **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
   acceso a `act_<id>` y, cuando exista, `effective_object_story_id` del creativo para
   enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
-- **Programador:** pendiente de validación con un Worker desplegado y cuentas reales
-  de Facebook e Instagram.
-- **TikTok:** la opción semiautomática y la conexión con Sandbox quedan pendientes.
-  El importador manual se verificó con archivos de prueba.
+- **TikTok:** analítica implementada por importación local CSV/XLSX de TikTok Studio y
+  publicación implementada en modo asistido (Opción B) para PC y celular. Se decidió no
+  depender de la auditoría Direct Post de TikTok (que rechaza herramientas internas de
+  agencia). Queda por probar con archivos reales exportados de TikTok Studio.
 - **Histórico:** no se reconstruyen capturas de 24/72 horas pasadas; la maduración depende
   de observaciones efectivamente guardadas al consultar métricas.
 - **Disponibilidad de Meta:** permisos, formato y depreciaciones pueden dejar métricas

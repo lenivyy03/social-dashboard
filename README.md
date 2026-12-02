@@ -1,6 +1,6 @@
 # Social Dashboard
 
-Dashboard local de analítica para Facebook e Instagram, diseñado para comparar contenido orgánico y pagado, conservar históricos y preparar análisis estratégicos por cliente.
+Dashboard local de analítica para Facebook, Instagram y TikTok Studio, diseñado para comparar contenido orgánico y pagado, conservar históricos, programar publicaciones y preparar análisis estratégicos por cliente.
 
 ## Contexto para retomar el proyecto
 
@@ -21,7 +21,7 @@ o [CLAUDE.md](CLAUDE.md). Actualizar el contexto al cerrar cambios en el proyect
 - Buyer personas guardados por cliente.
 - Laboratorio de contenido con objetivos configurables y paquete para Codex.
 - Registro manual de mensajes, prospectos, ventas e ingresos.
-- Programador opcional de Facebook e Instagram, con cola compartida con el servidor MCP.
+- Programador opcional de Facebook, Instagram y TikTok (modo asistido para PC y celular), con cola compartida con el servidor MCP.
 
 ## Historial y comparación de publicaciones
 
@@ -53,15 +53,15 @@ Permisos habituales de Meta:
 - `instagram_basic`
 - `instagram_manage_insights`
 
-## Programador de Facebook e Instagram
+## Programador de Facebook, Instagram y TikTok asistido
 
 1. Despliega el Worker y configura D1, R2 y los secretos siguiendo la [guía del Publisher](publisher/README.md). El mismo Worker atiende el dashboard y el servidor MCP opcional para programar desde una IA.
 2. Genera un Access Token de Meta con `pages_manage_posts` e `instagram_content_publish` además de los permisos habituales. Instagram requiere una cuenta Business vinculada a la página de Facebook.
 3. Selecciona una página y abre **📅 Programador**. Introduce la URL base HTTPS y la API Key de tu Worker y usa **Probar conexión** para guardar la configuración en ese navegador y verificar `/health` y `/api/accounts`.
 4. Usa **Sincronizar páginas con el Worker** para conectar las páginas autorizadas por tu token. El panel confirma la sincronización de la página activa y su vínculo con Instagram Business.
-5. Elige destino, formato y hora de Hermosillo. Añade archivos o URLs HTTPS públicas según el formato. La autopublicación viene activada. Si la desactivas, la pieza queda pendiente de aprobación y el Cron la puede publicar a partir de la hora indicada una vez aprobada.
+5. Elige destino (`Facebook`, `Instagram` y/o `TikTok (asistido)`), formato y hora de Hermosillo. Añade archivos (hasta 300 MB; subida automática por partes si supera 50 MB) o URLs HTTPS públicas según el formato. La autopublicación viene activada. Si la desactivas, la pieza queda pendiente de aprobación y el Cron la puede publicar a partir de la hora indicada una vez aprobada.
 
-La cola por página permite filtrar por estado y ver el resultado y los errores de cada red. Las piezas creadas desde el dashboard o el MCP se identifican en la cola. **Publicar ahora** inicia el envío y los Reels de Instagram pueden quedar en proceso mientras Meta prepara el video. **Aprobar** habilita un borrador y **Reintentar** vuelve a programar las redes pendientes de una pieza fallida o parcial. **Cancelar** detiene lo pendiente y limpia la media asociada en R2. Para consultar un cambio posterior del Cron, usa **Actualizar cola**.
+La cola por página permite filtrar por estado (incluido **Listo para TikTok**) y ver el resultado y los errores de cada red. Las piezas creadas desde el dashboard o el MCP se identifican en la cola. En piezas con **TikTok (asistido)**, Facebook e Instagram se autopublican por Cron mientras la tarjeta ofrece **⬇ Descargar archivo**, **📋 Copiar caption**, **↗ Abrir TikTok Studio** y **✓ Marcar publicado en TikTok** (funciona desde PC y celular, y limpia el archivo en R2 al concluir todas las redes). **Publicar ahora** inicia el envío inmediato, **Aprobar** habilita un borrador, **Reintentar** vuelve a programar las redes fallidas y **Cancelar** detiene lo pendiente y limpia R2. Para consultar un cambio posterior del Cron, usa **Actualizar cola**.
 
 ## Estructura
 

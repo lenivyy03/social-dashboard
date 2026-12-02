@@ -409,6 +409,10 @@ input,select{font-family:'JetBrains Mono'}
 .publisher-status{background:var(--card2)}
 .publisher-network.fb{color:var(--fb)}
 .publisher-network.ig{color:var(--ig)}
+.publisher-network.tt{color:var(--tt)}
+.publisher-tt-assist{margin-top:10px;padding:10px;border:1px solid var(--border);border-left:4px solid var(--tt);background:var(--card2)}
+.publisher-tt-assist-title{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:var(--tt)}
+.tt-assist-link{text-decoration:none;display:inline-flex;align-items:center}
 .publisher-caption{margin:10px 0;white-space:pre-wrap;font-size:12px;line-height:1.6}
 .publisher-post-networks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;font-size:11px}
 .publisher-post-networks dd{margin-top:5px;line-height:1.5}

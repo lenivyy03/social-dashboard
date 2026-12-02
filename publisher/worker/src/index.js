@@ -8,6 +8,7 @@ import {
   processPost,
   runScheduledCycle,
   cleanupMediaKeys,
+  computeOverallStatus,
   normalizePlatforms,
   normalizeMediaType,
   normalizeScheduledAt
@@ -82,6 +83,10 @@ async function handleMediaServe(request, env, key) {
   headers.set('Content-Type', object.httpMetadata?.contentType || 'application/octet-stream');
   if (Number.isFinite(object.size)) headers.set('Content-Length', String(object.size));
   headers.set('Cache-Control', 'private, max-age=3600');
+  if (url.searchParams.get('download') === '1') {
+    const baseName = sanitizeFilename(key.split('/').pop() || 'archivo');
+    headers.set('Content-Disposition', `attachment; filename="${baseName}"`);
+  }
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
   return new Response(object.body, { status: 200, headers });
 }
@@ -292,13 +297,13 @@ async function handleCreatePost(request, env) {
     `INSERT INTO scheduled_posts (
       id, page_id, platforms, media_type, caption, media_urls, r2_keys,
       scheduled_at, timezone, auto_publish, approved, status,
-      fb_status, ig_status, created_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      fb_status, ig_status, tt_status, created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id, validated.pageId, JSON.stringify(validated.platforms), validated.mediaType,
     validated.caption, JSON.stringify(validated.mediaUrls), JSON.stringify(validated.r2Keys),
     validated.scheduledAt, validated.timezone, validated.autoPublish ? 1 : 0, validated.approved ? 1 : 0,
-    validated.status, validated.fbStatus, validated.igStatus, validated.createdBy, nowIso, nowIso
+    validated.status, validated.fbStatus, validated.igStatus, validated.ttStatus, validated.createdBy, nowIso, nowIso
   ).run();
 
   const created = await env.DB.prepare(
@@ -346,14 +351,16 @@ async function handleUpdatePost(request, env, postId) {
   let nextStatus = body.status || (nextApproved ? 'scheduled' : 'draft');
   let fbStatus = current.fbStatus;
   let igStatus = current.igStatus;
+  let ttStatus = current.ttStatus || 'skipped';
   let fbError = current.fbError;
   let igError = current.igError;
   let igContainerId = current.igContainerId;
   let attempts = current.attempts;
 
-  if (nextStatus === 'scheduled' && ['failed', 'partial', 'cancelled', 'draft'].includes(current.status)) {
+  if (nextStatus === 'scheduled' && ['failed', 'partial', 'cancelled', 'draft', 'awaiting_manual'].includes(current.status)) {
     fbStatus = nextPlatforms.includes('fb') ? (current.fbStatus === 'published' ? 'published' : 'pending') : 'skipped';
     igStatus = nextPlatforms.includes('ig') ? (current.igStatus === 'published' ? 'published' : 'pending') : 'skipped';
+    ttStatus = nextPlatforms.includes('tt') ? (current.ttStatus === 'published' ? 'published' : 'pending') : 'skipped';
     if (fbStatus === 'pending') fbError = null;
     if (igStatus === 'pending') { igError = null; igContainerId = null; }
     attempts = 0;
@@ -362,6 +369,8 @@ async function handleUpdatePost(request, env, postId) {
     else if (fbStatus === 'skipped') fbStatus = 'pending';
     if (!nextPlatforms.includes('ig')) igStatus = 'skipped';
     else if (igStatus === 'skipped') igStatus = 'pending';
+    if (!nextPlatforms.includes('tt')) ttStatus = 'skipped';
+    else if (ttStatus === 'skipped') ttStatus = 'pending';
   }
 
   const nowIso = new Date().toISOString();
@@ -370,13 +379,13 @@ async function handleUpdatePost(request, env, postId) {
      SET platforms = ?, media_type = ?, caption = ?, media_urls = ?, r2_keys = ?,
          scheduled_at = ?, timezone = ?, auto_publish = ?, approved = ?, status = ?,
          fb_status = ?, fb_error = ?, ig_status = ?, ig_container_id = ?, ig_error = ?,
-         attempts = ?, updated_at = ?
+         tt_status = ?, attempts = ?, updated_at = ?
      WHERE id = ?`
   ).bind(
     JSON.stringify(nextPlatforms), nextMediaType, nextCaption, JSON.stringify(nextMediaUrls),
     JSON.stringify(nextR2Keys), nextScheduledAt, nextTimezone, nextAutoPublish ? 1 : 0,
     nextApproved ? 1 : 0, nextStatus, fbStatus, fbError, igStatus, igContainerId, igError,
-    attempts, nowIso, postId
+    ttStatus, attempts, nowIso, postId
   ).run();
 
   const updated = await env.DB.prepare(
@@ -506,6 +515,46 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
 
     if (pathname === '/api/posts' && request.method === 'POST') {
       return await handleCreatePost(request, env);
+    }
+
+    const tiktokDoneMatch = pathname.match(/^\/api\/posts\/([^/]+)\/tiktok-done$/);
+    if (tiktokDoneMatch && request.method === 'POST') {
+      const postId = decodeURIComponent(tiktokDoneMatch[1]);
+      const existing = await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(postId).first();
+      if (!existing) return json({ error: 'Publicación no encontrada.' }, 404, env, request);
+      const current = hydratePostRow(existing);
+      if (!current.platforms.includes('tt')) {
+        return json({ error: 'Esta publicación no tiene TikTok como destino.' }, 400, env, request);
+      }
+      if (current.status === 'cancelled') {
+        return json({ error: 'No se puede completar una publicación cancelada.' }, 409, env, request);
+      }
+      const body = await request.json().catch(() => ({}));
+      const postUrl = body?.postUrl ? String(body.postUrl).trim() : current.ttPostUrl;
+      if (postUrl && !/^https:\/\/.+/i.test(postUrl)) {
+        return json({ error: 'postUrl debe ser un enlace HTTPS válido.' }, 400, env, request);
+      }
+      const nowIso = new Date().toISOString();
+      const hasPendingMeta = current.fbStatus === 'pending' || current.igStatus === 'pending';
+      const nextStatus = (['draft', 'scheduled'].includes(current.status) && hasPendingMeta)
+        ? current.status
+        : computeOverallStatus(current.fbStatus, current.igStatus, 'published');
+      const publishedAt = nextStatus === 'published' ? (current.publishedAt || nowIso) : current.publishedAt;
+      await env.DB.prepare(
+        `UPDATE scheduled_posts
+         SET status = ?, tt_status = 'published', tt_post_url = ?, tt_published_at = ?,
+             published_at = ?, updated_at = ?
+         WHERE id = ?`
+      ).bind(nextStatus, postUrl || null, nowIso, publishedAt, nowIso, postId).run();
+      if (nextStatus === 'published' && current.r2Keys.length) {
+        await cleanupMediaKeys(env, current.r2Keys);
+      }
+      const updated = await env.DB.prepare(
+        `SELECT p.*, a.page_name, a.ig_username
+         FROM scheduled_posts p LEFT JOIN accounts a ON a.page_id = p.page_id
+         WHERE p.id = ?`
+      ).bind(postId).first();
+      return json({ post: hydratePostRow(updated) }, 200, env, request);
     }
 
     const publishNowMatch = pathname.match(/^\/api\/posts\/([^/]+)\/publish-now$/);

@@ -7,7 +7,7 @@ import {
   checkAndPublishInstagramContainer
 } from './meta.js';
 
-export const VALID_PLATFORMS = ['fb', 'ig'];
+export const VALID_PLATFORMS = ['fb', 'ig', 'tt'];
 export const VALID_MEDIA_TYPES = ['text', 'image', 'carousel', 'video', 'reel'];
 export const MAX_IG_POLL_ATTEMPTS = 20;
 
@@ -38,7 +38,7 @@ export function normalizePlatforms(platforms) {
     ? platforms
     : String(platforms || '').split(',').map(s => s.trim()).filter(Boolean);
   const clean = [...new Set(list.map(p => String(p).toLowerCase()).filter(p => VALID_PLATFORMS.includes(p)))];
-  if (!clean.length) throw new Error('Selecciona al menos una red válida: fb o ig.');
+  if (!clean.length) throw new Error('Selecciona al menos una red válida: fb, ig o tt.');
   return clean;
 }
 
@@ -87,6 +87,9 @@ export function validatePostPayload(payload, account) {
       throw new Error('Instagram no permite publicaciones de solo texto; adjunta imagen, carrusel o Reel.');
     }
   }
+  if (platforms.includes('tt') && (mediaType === 'text' || !mediaUrls.length)) {
+    throw new Error('TikTok requiere video, Reel, imagen o carrusel (no admite solo texto).');
+  }
   if (mediaType === 'text' && !caption.trim()) {
     throw new Error('Una publicación de texto requiere caption.');
   }
@@ -111,6 +114,7 @@ export function validatePostPayload(payload, account) {
     status: approved ? 'scheduled' : 'draft',
     fbStatus: platforms.includes('fb') ? 'pending' : 'skipped',
     igStatus: platforms.includes('ig') ? 'pending' : 'skipped',
+    ttStatus: platforms.includes('tt') ? 'pending' : 'skipped',
     createdBy: String(payload.createdBy || 'ai')
   };
 }
@@ -147,6 +151,9 @@ export function hydratePostRow(row) {
     igContainerId: row.ig_container_id || null,
     igMediaId: row.ig_media_id || null,
     igError: row.ig_error || null,
+    ttStatus: row.tt_status || 'skipped',
+    ttPostUrl: row.tt_post_url || null,
+    ttPublishedAt: row.tt_published_at || null,
     attempts: Number(row.attempts) || 0,
     lastAttemptAt: row.last_attempt_at || null,
     publishedAt: row.published_at || null,
@@ -156,10 +163,11 @@ export function hydratePostRow(row) {
   };
 }
 
-export function computeOverallStatus(fbStatus, igStatus) {
-  const active = [fbStatus, igStatus].filter(s => s && s !== 'skipped');
+export function computeOverallStatus(fbStatus, igStatus, ttStatus = 'skipped') {
+  const active = [fbStatus, igStatus, ttStatus].filter(s => s && s !== 'skipped');
   if (!active.length) return 'failed';
   if (active.some(s => s === 'pending' || s === 'processing')) return 'processing';
+  if (active.some(s => s === 'ready')) return 'awaiting_manual';
   if (active.every(s => s === 'published')) return 'published';
   if (active.some(s => s === 'published')) return 'partial';
   return 'failed';
@@ -180,8 +188,11 @@ export async function processPost(row, env, options = {}) {
   const post = hydratePostRow(row);
   if (!post || post.status === 'published' || post.status === 'cancelled') return post;
 
-  const account = await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(post.pageId).first();
-  if (!account) {
+  const needsMeta = post.fbStatus === 'pending' || post.igStatus === 'pending' || post.igStatus === 'processing';
+  const account = needsMeta
+    ? await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(post.pageId).first()
+    : null;
+  if (needsMeta && !account) {
     const err = 'La cuenta asociada ya no está conectada en el Worker.';
     await env.DB.prepare(
       `UPDATE scheduled_posts
@@ -196,18 +207,20 @@ export async function processPost(row, env, options = {}) {
     return hydratePostRow(await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(post.id).first());
   }
 
-  let token;
-  try {
-    token = await decryptSecret(account.encrypted_token, account.token_iv, env.TOKEN_ENCRYPTION_KEY);
-  } catch (e) {
-    const err = `No se pudo descifrar el token de la cuenta: ${e.message}`;
-    await env.DB.prepare(
-      `UPDATE scheduled_posts
-       SET status = 'failed', fb_error = COALESCE(fb_error, ?), ig_error = COALESCE(ig_error, ?),
-           attempts = attempts + 1, last_attempt_at = ?, updated_at = ?
-       WHERE id = ?`
-    ).bind(err, err, nowIso, nowIso, post.id).run();
-    return hydratePostRow(await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(post.id).first());
+  let token = null;
+  if (needsMeta) {
+    try {
+      token = await decryptSecret(account.encrypted_token, account.token_iv, env.TOKEN_ENCRYPTION_KEY);
+    } catch (e) {
+      const err = `No se pudo descifrar el token de la cuenta: ${e.message}`;
+      await env.DB.prepare(
+        `UPDATE scheduled_posts
+         SET status = 'failed', fb_error = COALESCE(fb_error, ?), ig_error = COALESCE(ig_error, ?),
+             attempts = attempts + 1, last_attempt_at = ?, updated_at = ?
+         WHERE id = ?`
+      ).bind(err, err, nowIso, nowIso, post.id).run();
+      return hydratePostRow(await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(post.id).first());
+    }
   }
 
   let fbStatus = post.fbStatus;
@@ -218,6 +231,7 @@ export async function processPost(row, env, options = {}) {
   let igChildIds = row.ig_child_ids || null;
   let igMediaId = post.igMediaId;
   let igError = post.igError;
+  let ttStatus = post.ttStatus || 'skipped';
   const attempts = post.attempts + 1;
 
   // 1) Facebook
@@ -276,18 +290,25 @@ export async function processPost(row, env, options = {}) {
     }
   }
 
-  const nextStatus = computeOverallStatus(fbStatus, igStatus);
+  // 3) TikTok (entrega asistida: queda listo para descargar y publicar en TikTok Studio / móvil)
+  if (ttStatus === 'pending') {
+    ttStatus = 'ready';
+  }
+
+  const nextStatus = computeOverallStatus(fbStatus, igStatus, ttStatus);
   const publishedAt = nextStatus === 'published' ? nowIso : post.publishedAt;
 
   await env.DB.prepare(
     `UPDATE scheduled_posts
      SET status = ?, fb_status = ?, fb_post_id = ?, fb_error = ?,
          ig_status = ?, ig_container_id = ?, ig_child_ids = ?, ig_media_id = ?, ig_error = ?,
+         tt_status = ?,
          attempts = ?, last_attempt_at = ?, published_at = ?, updated_at = ?
      WHERE id = ?`
   ).bind(
     nextStatus, fbStatus, fbPostId, fbError,
     igStatus, igContainerId, igChildIds, igMediaId, igError,
+    ttStatus,
     attempts, nowIso, publishedAt, nowIso, post.id
   ).run();
 

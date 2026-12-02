@@ -194,7 +194,7 @@ async function applyBackupPayload(data){
   LS.personas={...LS.personas,...(data.personas||{})};
   LS.labDrafts={...LS.labDrafts,...(data.labDrafts||{})};
   LS.outcomes={...LS.outcomes,...(data.outcomes||{})};
-  if(data.tiktok&&typeof data.tiktok==='object'&&Object.keys(data.tiktok).length){
+  if(data.tiktok&&typeof data.tiktok==='object'&&Object.keys(data.tiktok).length&&typeof mergeTikTokBackup==='function'){
     LS.saveTikTok(mergeTikTokBackup(LS.tiktok,data.tiktok));
   }
   LS.save();

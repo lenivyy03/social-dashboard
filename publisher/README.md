@@ -1,12 +1,12 @@
 # Social Dashboard Publisher (Cloudflare Workers + MCP)
 
-Módulo ligero para **programar y autopublicar en Facebook e Instagram a cualquier hora** desde la pestaña **Programador** del dashboard o desde cualquier IA (Gemini, ChatGPT/Codex, Claude) mediante MCP.
+Módulo ligero para **programar y autopublicar en Facebook e Instagram a cualquier hora** —y preparar entregas asistidas para **TikTok (PC y celular)**— desde la pestaña **Programador** del dashboard o desde cualquier IA (Gemini, ChatGPT/Codex, Claude) mediante MCP.
 
 ## Por qué corre en el plan gratis de Cloudflare ($0/mes)
 
-- **Cloudflare Worker + Cron (`* * * * *`)**: revisa cada minuto qué publicaciones ya llegaron a su hora y ejecuta la publicación con una máquina de estados de 2 pasos (sin esperar en bucle mientras Instagram procesa un Reel, manteniendo el CPU en ~1–3 ms por ejecución).
+- **Cloudflare Worker + Cron (`* * * * *`)**: revisa cada minuto qué publicaciones ya llegaron a su hora y ejecuta la publicación con una máquina de estados de 2 pasos (sin esperar en bucle mientras Instagram procesa un Reel, manteniendo el CPU en ~1–3 ms por ejecución). Para TikTok asistido (`tt`), deja el paquete en estado `awaiting_manual` (`ttStatus: "ready"`) listo para descarga y publicación en PC o móvil.
 - **Cloudflare D1 (SQLite)**: almacena la cola de publicaciones y los **Long-Lived Page Access Tokens** cifrados con AES-GCM.
-- **Cloudflare R2**: aloja temporalmente imágenes y videos con URLs HTTPS firmadas (sin hacer público el bucket) y elimina el archivo automáticamente una vez publicado o cancelado.
+- **Cloudflare R2**: aloja temporalmente imágenes y videos (hasta **300 MB** mediante subida multiparte por bloques de 25 MB para archivos >50 MB) con URLs HTTPS firmadas (sin hacer público el bucket), admite descarga directa con `?download=1` y elimina el archivo automáticamente cuando todas las redes concluyen o al cancelarse.
 
 ## Despliegue en Cloudflare (una sola vez)
 
@@ -71,14 +71,16 @@ Todas las rutas `/api/*` requieren `Authorization: Bearer <API_KEY>`.
 | Método y ruta | Descripción |
 | --- | --- |
 | `GET /health` | Estado público del Worker (sin autenticación). |
-| `GET /media/:key?exp=&sig=` | Proxy HTTPS firmado de R2 para que Meta descargue la media. |
+| `GET /media/:key?exp=&sig=[&download=1]` | Proxy HTTPS firmado de R2 para que Meta o el usuario (con `download=1`) descarguen la media. |
 | `GET /api/accounts` | Lista páginas conectadas (nunca devuelve tokens). |
 | `POST /api/accounts/connect` | Recibe `{ userAccessToken }` (intercambia a Long-Lived Page Tokens) o `{ pageId, pageName, pageAccessToken, igUserId?, igUsername? }`. |
 | `DELETE /api/accounts/:pageId` | Desconecta una cuenta del Worker. |
-| `POST /api/media` | Sube imagen/video (`multipart/form-data` con campo `file` o cuerpo binario + `Content-Type` y `X-Filename`). Devuelve `{ key, url, contentType, sizeBytes, expiresAt }`. |
+| `POST /api/media` | Sube imagen/video de hasta 50 MB (`multipart/form-data` con campo `file` o cuerpo binario + `Content-Type` y `X-Filename`). Devuelve `{ key, url, contentType, sizeBytes, expiresAt }`. |
+| `POST/PUT/DELETE /api/media/multipart/{start,part,complete,abort}` | Subida multiparte directa a R2 por bloques (hasta 300 MB) para videos largos sin rebasar el límite de 100 MB por petición del plan Free. |
 | `GET /api/posts?pageId=&status=&limit=` | Lista la cola programada ordenada por `scheduled_at DESC`. |
-| `POST /api/posts` | Agenda una publicación (`pageId`, `platforms`, `mediaType`, `caption`, `mediaUrls`, `r2Keys`, `scheduledAt`, `timezone`, `autoPublish`, `createdBy`). |
+| `POST /api/posts` | Agenda una publicación (`pageId`, `platforms` con `fb`/`ig`/`tt`, `mediaType`, `caption`, `mediaUrls`, `r2Keys`, `scheduledAt`, `timezone`, `autoPublish`, `createdBy`). |
 | `PATCH /api/posts/:id` | Edita caption, fecha/hora, redes, aprobación o reintenta una fallida. |
 | `DELETE /api/posts/:id` | Cancela (o borra con `?hard=1`) y limpia archivos R2. |
-| `POST /api/posts/:id/publish-now` | Ejecuta publicación inmediata (o avanza un paso de IG). |
+| `POST /api/posts/:id/publish-now` | Ejecuta publicación inmediata en Meta (o avanza un paso de IG) y marca TikTok como `ready`. |
+| `POST /api/posts/:id/tiktok-done` | Marca la entrega asistida de TikTok como `published` (`postUrl` opcional), recalcula el estado global y limpia R2 cuando todas las redes concluyeron. |
 | `POST /api/cron/run` | Ejecuta manualmente un ciclo del scheduler. |

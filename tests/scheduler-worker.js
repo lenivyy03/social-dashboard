@@ -26,12 +26,13 @@ function createMockD1() {
       return { success: true };
     }
     if (/^INSERT INTO scheduled_posts/i.test(clean)) {
-      const [id, page_id, platforms, media_type, caption, media_urls, r2_keys, scheduled_at, timezone, auto_publish, approved, status, fb_status, ig_status, created_by, created_at, updated_at] = params;
+      const [id, page_id, platforms, media_type, caption, media_urls, r2_keys, scheduled_at, timezone, auto_publish, approved, status, fb_status, ig_status, tt_status, created_by, created_at, updated_at] = params;
       posts.set(id, {
         id, page_id, platforms, media_type, caption, media_urls, r2_keys,
         scheduled_at, timezone, auto_publish, approved, status,
         fb_status, fb_post_id: null, fb_error: null,
         ig_status, ig_container_id: null, ig_child_ids: null, ig_media_id: null, ig_error: null,
+        tt_status: tt_status || 'skipped', tt_post_url: null, tt_published_at: null,
         attempts: 0, last_attempt_at: null, published_at: null,
         created_by, created_at, updated_at
       });
@@ -69,15 +70,21 @@ function createMockD1() {
       return { results: list };
     }
     if (/^UPDATE scheduled_posts SET status = \?, fb_status = \?/i.test(clean)) {
-      const [status, fb_status, fb_post_id, fb_error, ig_status, ig_container_id, ig_child_ids, ig_media_id, ig_error, attempts, last_attempt_at, published_at, updated_at, id] = params;
+      const [status, fb_status, fb_post_id, fb_error, ig_status, ig_container_id, ig_child_ids, ig_media_id, ig_error, tt_status, attempts, last_attempt_at, published_at, updated_at, id] = params;
       const row = posts.get(id);
-      Object.assign(row, { status, fb_status, fb_post_id, fb_error, ig_status, ig_container_id, ig_child_ids, ig_media_id, ig_error, attempts, last_attempt_at, published_at, updated_at });
+      Object.assign(row, { status, fb_status, fb_post_id, fb_error, ig_status, ig_container_id, ig_child_ids, ig_media_id, ig_error, tt_status, attempts, last_attempt_at, published_at, updated_at });
+      return { success: true };
+    }
+    if (/^UPDATE scheduled_posts SET status = \?, tt_status = 'published'/i.test(clean)) {
+      const [status, tt_post_url, tt_published_at, published_at, updated_at, id] = params;
+      const row = posts.get(id);
+      Object.assign(row, { status, tt_status: 'published', tt_post_url, tt_published_at, published_at, updated_at });
       return { success: true };
     }
     if (/^UPDATE scheduled_posts SET platforms = \?/i.test(clean)) {
-      const [platforms, media_type, caption, media_urls, r2_keys, scheduled_at, timezone, auto_publish, approved, status, fb_status, fb_error, ig_status, ig_container_id, ig_error, attempts, updated_at, id] = params;
+      const [platforms, media_type, caption, media_urls, r2_keys, scheduled_at, timezone, auto_publish, approved, status, fb_status, fb_error, ig_status, ig_container_id, ig_error, tt_status, attempts, updated_at, id] = params;
       const row = posts.get(id);
-      Object.assign(row, { platforms, media_type, caption, media_urls, r2_keys, scheduled_at, timezone, auto_publish, approved, status, fb_status, fb_error, ig_status, ig_container_id, ig_error, attempts, updated_at });
+      Object.assign(row, { platforms, media_type, caption, media_urls, r2_keys, scheduled_at, timezone, auto_publish, approved, status, fb_status, fb_error, ig_status, ig_container_id, ig_error, tt_status, attempts, updated_at });
       return { success: true };
     }
     if (/^UPDATE scheduled_posts SET status = 'cancelled'/i.test(clean)) {
@@ -377,9 +384,75 @@ function createMockR2() {
     body: JSON.stringify({ key: mpStart.key, uploadId: mpStart.uploadId, parts: [p1, p2], contentType: 'video/mp4', sizeBytes: 5 })
   }), env, mockFetch)).json();
   assert.equal(MEDIA_BUCKET.store.get(mpStart.key).size, 5);
-  assert.equal((await indexMod.handleRequest(new Request(mpComplete.url), env, mockFetch)).status, 200);
+  const mpServe = await indexMod.handleRequest(new Request(`${mpComplete.url}&download=1`), env, mockFetch);
+  assert.equal(mpServe.status, 200);
+  assert.match(mpServe.headers.get('Content-Disposition') || '', /^attachment; filename="/);
 
-  console.log('Scheduler worker test OK: cifrado AES-GCM, R2 firmado, multiparte 300MB, FB+IG 2 pasos y limpieza automática.');
+  // Flujo TikTok asistido (Opción B): FB autopublica, TikTok queda 'ready' conservando R2 hasta tiktok-done
+  const ttPost = (await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/posts', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pageId: 'page-als',
+      platforms: ['fb', 'tt'],
+      mediaType: 'reel',
+      caption: 'Reel FB automático + TikTok asistido',
+      mediaUrls: [mpComplete.url],
+      r2Keys: [mpStart.key],
+      scheduledAt: '2026-12-08 12:00'
+    })
+  }), env, mockFetch)).json()).post;
+  assert.equal(ttPost.ttStatus, 'pending');
+  const ttCycle = await schedulerMod.runScheduledCycle(env, {
+    now: new Date('2026-12-08T19:00:00.000Z'),
+    fetchImpl: mockFetch
+  });
+  assert.equal(ttCycle.processed[0].fbStatus, 'published');
+  assert.equal(ttCycle.processed[0].ttStatus, 'ready');
+  assert.equal(ttCycle.processed[0].status, 'awaiting_manual');
+  assert(MEDIA_BUCKET.store.has(mpStart.key), 'R2 debe mantenerse descargable hasta marcar TikTok publicado');
+
+  const ttDoneRes = await indexMod.handleRequest(new Request(`https://worker.example.dev/api/posts/${ttPost.id}/tiktok-done`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ postUrl: 'https://www.tiktok.com/@als20mx/video/123456' })
+  }), env, mockFetch);
+  assert.equal(ttDoneRes.status, 200);
+  const { post: ttFinished } = await ttDoneRes.json();
+  assert.equal(ttFinished.ttStatus, 'published');
+  assert.equal(ttFinished.status, 'published');
+  assert.equal(MEDIA_BUCKET.store.has(mpStart.key), false, 'Al confirmar TikTok publicado se limpia R2');
+
+  // Marcar TikTok publicado antes de la hora de FB no adelanta FB ni borra R2
+  const upload3 = await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/media', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'video/mp4', 'X-Filename': 'early-tt.mp4' },
+    body: new Uint8Array([5, 6, 7])
+  }), env, mockFetch)).json();
+  const earlyTtPost = (await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/posts', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pageId: 'page-als',
+      platforms: ['fb', 'tt'],
+      mediaType: 'reel',
+      caption: 'TikTok temprano + FB después',
+      mediaUrls: [upload3.url],
+      r2Keys: [upload3.key],
+      scheduledAt: '2026-12-09 18:00'
+    })
+  }), env, mockFetch)).json()).post;
+  const earlyDone = await (await indexMod.handleRequest(new Request(`https://worker.example.dev/api/posts/${earlyTtPost.id}/tiktok-done`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  }), env, mockFetch)).json();
+  assert.equal(earlyDone.post.ttStatus, 'published');
+  assert.equal(earlyDone.post.fbStatus, 'pending');
+  assert.equal(earlyDone.post.status, 'scheduled', 'FB sigue programado para su hora sin adelantarse');
+  assert(MEDIA_BUCKET.store.has(upload3.key), 'R2 debe permanecer disponible para el envío futuro de FB');
+
+  console.log('Scheduler worker test OK: cifrado AES-GCM, R2 firmado, multiparte 300MB, FB+IG 2 pasos, TikTok asistido y limpieza automática.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

@@ -313,6 +313,12 @@ async function importTikTokFile(input){
     const dayCount=days?` · ${days} ${days===1?'día guardado':'días guardados'} de Overview`:'';
     message=imported?videoCount+dayCount:'El archivo tiene encabezados reconocidos pero ninguna fila válida.';
     if(skipped) message+=` · ${skipped} ${skipped===1?'fila omitida':'filas omitidas'}`;
+    if(imported&&parsed.posts.length){
+      const hints=[];
+      if(monthFilter&&!parsed.posts.some(p=>monthKey(p._dt)===monthFilter)) hints.push('cambia Periodo para ver los meses importados');
+      if(platFilter==='fb'||platFilter==='ig') hints.push('cambia la red a Todos o TikTok');
+      if(hints.length) message+=` · ${hints.join(' y ')}`;
+    }
   }catch(error){
     message=`No se pudo importar. ${error.message}`;
   }finally{
