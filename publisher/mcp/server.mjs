@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+// Servidor MCP (stdio JSON-RPC 2.0) sin dependencias externas para programar y publicar
+// en Facebook e Instagram a través del Cloudflare Worker de Social Dashboard.
+//
+// Variables de entorno requeridas:
+//   PUBLISHER_API_URL          Ej. https://social-dashboard-publisher.tu-subdominio.workers.dev
+//   PUBLISHER_API_KEY          Clave secreta configurada en Cloudflare Secrets
+//   PUBLISHER_DEFAULT_TIMEZONE Opcional (default: America/Hermosillo)
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+
+const SERVER_INFO = {
+  name: 'social-dashboard-publisher',
+  version: '1.0.0'
+};
+
+const PROTOCOL_VERSION = '2024-11-05';
+
+export const TOOLS = [
+  {
+    name: 'list_accounts',
+    description: 'Lista las cuentas de Facebook e Instagram conectadas en el programador de Cloudflare.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'schedule_post',
+    description: 'Programa una publicación para Facebook y/o Instagram en cualquier fecha y hora. Si se pasan archivos locales (localFiles), los sube automáticamente a Cloudflare R2 antes de agendar. Por defecto activa autopublicación directa.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pageId: { type: 'string', description: 'ID de la página de Facebook conectada (usa list_accounts para consultarlo).' },
+        platforms: {
+          type: 'array',
+          items: { type: 'string', enum: ['fb', 'ig'] },
+          description: 'Redes destino: ["fb"], ["ig"] o ["fb", "ig"].'
+        },
+        mediaType: {
+          type: 'string',
+          enum: ['text', 'image', 'carousel', 'video', 'reel'],
+          description: 'Tipo de pieza. Si se omite, se infiere según los archivos.'
+        },
+        caption: { type: 'string', description: 'Texto o descripción de la publicación.' },
+        scheduledAt: {
+          type: 'string',
+          description: 'Fecha y hora de publicación (ISO con zona horaria, ej. 2026-12-05T18:00:00-07:00, o local en Hermosillo: 2026-12-05 18:00).'
+        },
+        timezone: { type: 'string', description: 'Zona horaria IANA. Default: America/Hermosillo.' },
+        localFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Rutas absolutas locales de imágenes o videos para subir automáticamente a R2.'
+        },
+        mediaUrls: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'URLs públicas HTTPS ya alojadas (alternativa a localFiles).'
+        },
+        autoPublish: {
+          type: 'boolean',
+          description: 'true (default) para autopublicar en la fecha exacta; false para dejar en borrador.'
+        }
+      },
+      required: ['pageId', 'platforms', 'scheduledAt'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'list_scheduled_posts',
+    description: 'Consulta la cola de publicaciones programadas, en proceso, publicadas o fallidas.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pageId: { type: 'string', description: 'Filtrar por página (opcional).' },
+        status: {
+          type: 'string',
+          enum: ['draft', 'scheduled', 'processing', 'published', 'partial', 'failed', 'cancelled'],
+          description: 'Filtrar por estado (opcional).'
+        },
+        limit: { type: 'number', description: 'Cantidad máxima de resultados (1-200).' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'update_scheduled_post',
+    description: 'Modifica caption, horario, redes o aprueba/reintenta una publicación existente que aún no se publica.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        postId: { type: 'string', description: 'ID de la publicación en la cola.' },
+        caption: { type: 'string' },
+        scheduledAt: { type: 'string' },
+        timezone: { type: 'string' },
+        platforms: { type: 'array', items: { type: 'string', enum: ['fb', 'ig'] } },
+        approved: { type: 'boolean' },
+        status: { type: 'string', enum: ['draft', 'scheduled'] }
+      },
+      required: ['postId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'cancel_scheduled_post',
+    description: 'Cancela una publicación programada y elimina sus archivos temporales de R2.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        postId: { type: 'string', description: 'ID de la publicación a cancelar.' },
+        hardDelete: { type: 'boolean', description: 'true para borrar también del historial.' }
+      },
+      required: ['postId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'publish_post_now',
+    description: 'Dispara de inmediato la publicación (o el siguiente paso de procesamiento de Instagram) de un post existente.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        postId: { type: 'string', description: 'ID de la publicación a publicar ahora.' }
+      },
+      required: ['postId'],
+      additionalProperties: false
+    }
+  }
+];
+
+export function mimeTypeFromPath(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  const map = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.m4v': 'video/mp4'
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+export function createPublisherClient(config = {}) {
+  const baseUrl = String(config.apiUrl || process.env.PUBLISHER_API_URL || '').replace(/\/+$/, '');
+  const apiKey = String(config.apiKey || process.env.PUBLISHER_API_KEY || '');
+  const defaultTimezone = String(config.defaultTimezone || process.env.PUBLISHER_DEFAULT_TIMEZONE || 'America/Hermosillo');
+  const fetchImpl = config.fetchImpl || fetch;
+  const readFileImpl = config.readFileImpl || fs.readFile;
+
+  function ensureConfig() {
+    if (!baseUrl) throw new Error('Falta PUBLISHER_API_URL (URL de tu Cloudflare Worker).');
+    if (!apiKey) throw new Error('Falta PUBLISHER_API_KEY.');
+  }
+
+  async function request(pathname, options = {}) {
+    ensureConfig();
+    const headers = {
+      Authorization: `Bearer ${apiKey}`,
+      ...(options.headers || {})
+    };
+    const res = await fetchImpl(`${baseUrl}${pathname}`, { ...options, headers });
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+    if (!res.ok) {
+      throw new Error(data.error || `Error HTTP ${res.status} del Worker.`);
+    }
+    return data;
+  }
+
+  async function uploadLocalFile(filePath) {
+    ensureConfig();
+    const resolved = path.resolve(filePath);
+    const bytes = await readFileImpl(resolved);
+    const contentType = mimeTypeFromPath(resolved);
+    if (!/^(image|video)\//i.test(contentType)) {
+      throw new Error(`Extensión no soportada para publicación: ${path.basename(resolved)}. Usa jpg, png, webp, mp4 o mov.`);
+    }
+    return request('/api/media', {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        'X-Filename': path.basename(resolved)
+      },
+      body: bytes
+    });
+  }
+
+  async function callTool(name, args = {}) {
+    if (name === 'list_accounts') {
+      return request('/api/accounts', { method: 'GET' });
+    }
+    if (name === 'schedule_post') {
+      const mediaUrls = Array.isArray(args.mediaUrls) ? [...args.mediaUrls] : [];
+      const r2Keys = [];
+      if (Array.isArray(args.localFiles) && args.localFiles.length) {
+        for (const filePath of args.localFiles) {
+          const uploaded = await uploadLocalFile(filePath);
+          mediaUrls.push(uploaded.url);
+          if (uploaded.key) r2Keys.push(uploaded.key);
+        }
+      }
+      return request('/api/posts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pageId: args.pageId,
+          platforms: args.platforms,
+          mediaType: args.mediaType,
+          caption: args.caption || '',
+          mediaUrls,
+          r2Keys,
+          scheduledAt: args.scheduledAt,
+          timezone: args.timezone || defaultTimezone,
+          autoPublish: args.autoPublish === undefined ? true : Boolean(args.autoPublish),
+          createdBy: 'ai'
+        })
+      });
+    }
+    if (name === 'list_scheduled_posts') {
+      const params = new URLSearchParams();
+      if (args.pageId) params.set('pageId', args.pageId);
+      if (args.status) params.set('status', args.status);
+      if (args.limit) params.set('limit', String(args.limit));
+      const qs = params.toString();
+      return request(`/api/posts${qs ? `?${qs}` : ''}`, { method: 'GET' });
+    }
+    if (name === 'update_scheduled_post') {
+      const { postId, ...patch } = args;
+      if (!postId) throw new Error('Falta postId.');
+      return request(`/api/posts/${encodeURIComponent(postId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+    }
+    if (name === 'cancel_scheduled_post') {
+      if (!args.postId) throw new Error('Falta postId.');
+      const suffix = args.hardDelete ? '?hard=1' : '';
+      return request(`/api/posts/${encodeURIComponent(args.postId)}${suffix}`, { method: 'DELETE' });
+    }
+    if (name === 'publish_post_now') {
+      if (!args.postId) throw new Error('Falta postId.');
+      return request(`/api/posts/${encodeURIComponent(args.postId)}/publish-now`, { method: 'POST' });
+    }
+    throw new Error(`Herramienta desconocida: ${name}`);
+  }
+
+  return { request, uploadLocalFile, callTool };
+}
+
+export function createMcpHandler(client) {
+  return async function handleMessage(message) {
+    if (!message || typeof message !== 'object') return null;
+    const { id, method, params } = message;
+
+    // Las notificaciones no llevan id y no esperan respuesta
+    if (id === undefined || id === null) return null;
+
+    try {
+      if (method === 'initialize') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: { tools: {} },
+            serverInfo: SERVER_INFO
+          }
+        };
+      }
+      if (method === 'ping') {
+        return { jsonrpc: '2.0', id, result: {} };
+      }
+      if (method === 'tools/list') {
+        return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+      }
+      if (method === 'tools/call') {
+        const toolName = params?.name;
+        const toolArgs = params?.arguments || {};
+        try {
+          const data = await client.callTool(toolName, toolArgs);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+              structuredContent: data,
+              isError: false
+            }
+          };
+        } catch (toolError) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: `Error: ${toolError.message}` }],
+              isError: true
+            }
+          };
+        }
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Método no soportado: ${method}` }
+      };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32603, message: err.message || 'Error interno MCP' }
+      };
+    }
+  };
+}
+
+// Modo ejecutable: stdio MCP o CLI rápido (`node server.mjs --cli list_accounts '{}'`)
+async function main() {
+  const client = createPublisherClient();
+  const cliIndex = process.argv.indexOf('--cli');
+  if (cliIndex !== -1) {
+    const toolName = process.argv[cliIndex + 1];
+    const rawArgs = process.argv[cliIndex + 2] || '{}';
+    if (!toolName) {
+      console.error('Uso: node publisher/mcp/server.mjs --cli <toolName> \'<jsonArgs>\'');
+      process.exit(1);
+    }
+    const result = await client.callTool(toolName, JSON.parse(rawArgs));
+    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    return;
+  }
+
+  const handleMessage = createMcpHandler(client);
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', async line => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const msg = JSON.parse(trimmed);
+      const reply = await handleMessage(msg);
+      if (reply) process.stdout.write(JSON.stringify(reply) + '\n');
+    } catch (err) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: `JSON inválido: ${err.message}` }
+      }) + '\n');
+    }
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+  main().catch(err => {
+    console.error(err.message || err);
+    process.exit(1);
+  });
+}

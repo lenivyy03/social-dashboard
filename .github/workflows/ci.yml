@@ -21,7 +21,7 @@ jobs:
       - name: Check JavaScript syntax
         shell: bash
         run: |
-          for file in assets/js/*.js tests/*.js; do
+          for file in assets/js/*.js tests/*.js publisher/worker/src/*.js publisher/mcp/*.mjs; do
             node --check "$file"
           done
       - name: Run regression tests
