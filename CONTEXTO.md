@@ -1,7 +1,8 @@
 # Social Dashboard — Estado e historial del proyecto
 
 Última actualización: **1 de diciembre de 2026**.
-Base revisada: código y documentación del repositorio hasta el commit `e11786d`.
+Base revisada: rama `feature/scheduler-fb-ig`, con el Worker y MCP de `a6415f7`
+y la interfaz del Programador.
 
 Este archivo reúne el trabajo implementado, las decisiones que deben conservarse y los
 pendientes conocidos para retomar el proyecto en otro chat, equipo o agente. El resumen
@@ -52,6 +53,9 @@ es `v25.0`; esto describe el repositorio, no verifica cuál sea la versión más
 | `assets/js/views.js` | Resumen, comparaciones, formatos, análisis y vinculación manual. |
 | `assets/js/reports.js` | Reporte de texto v5 y exportación Excel. |
 | `assets/js/laboratory.js` | Buyer personas, borradores, resultados y maduración de publicaciones. |
+| `assets/js/scheduler.js` | Configuración, sincronización, formulario y cola del Programador. |
+| `publisher/worker/` | API HTTP, D1, R2, Cron y publicación en Meta. |
+| `publisher/mcp/server.mjs` | Servidor MCP de publicación para clientes de IA, sin dependencias. |
 | `assets/js/app.js` | Inicio, navegación, filtros, token y carga de periodos. |
 | `terms.html` / `privacy.html` | Términos y política de privacidad. |
 | `tests/` / `.github/workflows/ci.yml` | Regresiones y verificaciones automáticas. |
@@ -139,6 +143,27 @@ una decisión explícita sobre la arquitectura.
 - Las actualizaciones asíncronas del histórico comprueban cuenta y elemento activo
   antes de escribir en la interfaz para evitar resultados de una vista anterior.
 
+### Programador de Facebook e Instagram
+
+- La pestaña **📅 Programador** funciona por página con un Worker opcional que también
+  atiende al MCP. La cola y los tokens de página cifrados con AES-GCM se guardan en D1.
+  Los archivos subidos se sirven a Meta por HTTPS desde R2 con una firma temporal.
+- **Probar conexión** guarda la URL y API Key en `sd_publisher_cfg` y consulta `/health`
+  y `/api/accounts`. **Sincronizar páginas con el Worker** envía el token de Meta para
+  conectar las páginas autorizadas. Se muestra si la página activa está sincronizada
+  y tiene Instagram Business vinculado.
+- El formulario envía la hora local de Hermosillo al Worker, que la convierte a UTC.
+  Con autopublicación se agenda para el Cron. Al desactivarla, queda en borrador hasta
+  aprobarla. Para la media admite archivos de hasta 100 MB o URLs públicas HTTPS.
+- La cola se filtra por estado y muestra el origen (IA o Dashboard), los destinos,
+  sus estados y errores. Se puede publicar de inmediato, aprobar, reintentar o cancelar
+  según el estado. Mientras el Cron procesa una pieza, la interfaz permite consultar su
+  estado. La navegación descarta respuestas obsoletas y detiene las subidas pendientes
+  antes de crear una publicación si se dejó el formulario.
+- Se elimina la media asociada en R2 tras publicar en todos los destinos o cancelar.
+  Los enlaces de subida vencen a los 35 días. El Worker actual carece de una ruta para
+  limpiar archivos huérfanos si la subida termina pero la creación se interrumpe.
+
 ### Reportes, Excel y respaldos
 
 - Reporte de texto **v5** con periodo, seguidores por red, filtros y metodología de ER.
@@ -148,7 +173,8 @@ una decisión explícita sobre la arquitectura.
   borradores, resultados de negocio y ambos tipos de snapshots.
 - Importación compatible con v1 y v2 que combina los datos locales; no es un borrado
   total. Se deduplican vínculos/rechazos y se actualizan marcas de los posts en caché.
-- Los respaldos excluyen tokens, caché de páginas y URLs de paginación de Meta.
+- Los respaldos excluyen tokens, la configuración y API Key del Worker, caché de
+  páginas y URLs de paginación de Meta.
 
 ## Decisiones que deben conservarse
 
@@ -162,8 +188,9 @@ una decisión explícita sobre la arquitectura.
 - **Métricas:** consultar primero el diagnóstico. Antes de cambiar nombres o tratar
   depreciaciones, verificar documentación oficial vigente en la web. Las fechas y
   advertencias ya registradas están en `AGENTS.md` y no se han vuelto a validar aquí.
-- **Datos privados:** el token y los datos de clientes permanecen en el navegador o sus
-  respaldos. Nunca incluir tokens reales en código, documentación, pruebas ni Git.
+- **Datos privados:** el Programador guarda sus credenciales de conexión en el navegador
+  y envía el token de Meta al Worker al sincronizar. Los tokens de página quedan cifrados
+  en D1. Nunca incluir credenciales reales en código, documentación, pruebas ni Git.
 
 ## Historial de trabajo documentado
 
@@ -180,10 +207,12 @@ una decisión explícita sobre la arquitectura.
 | 1 dic 2026 | Resumen de maduración, comparador de cuentas, guardado de observaciones reales y CI. | `660a4ef` |
 | 1 dic 2026 | Corrección de carrera al mostrar snapshots y respaldo `fan_count` en Comparar Todas. | `e11786d` |
 | 1 dic 2026 | Creación de este contexto consolidado y enlaces desde README, AGENTS y CLAUDE. | Commit de incorporación de `CONTEXTO.md`. |
+| 1 dic 2026 | Worker y MCP de publicación para Facebook e Instagram. | `a6415f7` |
+| 1 dic 2026 | Interfaz del Programador, pruebas de UI y actualización de términos y privacidad. | Rama `feature/scheduler-fb-ig`. |
 
 ## Verificación y cobertura existente
 
-Hay 13 scripts de regresión ejecutables con Node.js:
+Hay 16 scripts de regresión ejecutables con Node.js:
 
 | Prueba | Cobertura principal |
 | --- | --- |
@@ -200,22 +229,36 @@ Hay 13 scripts de regresión ejecutables con Node.js:
 | `tests/laboratory-rules.js` | Objetivos y disponibilidad del benchmark. |
 | `tests/snapshot-maturation.js` | Ventanas, variaciones, muestras y actualizaciones asíncronas. |
 | `tests/bugfixes-regression.js` | Respaldos, piezas combinadas, reportes y paginación. |
+| `tests/scheduler-worker.js` | API del Worker, autenticación, cola, media y publicación. |
+| `tests/scheduler-mcp.js` | Herramientas del MCP y contrato con el Worker. |
+| `tests/scheduler-ui.js` | Configuración local, exclusión del respaldo, sincronización, subida, cola, acciones y cambios de página o pestaña. |
 
 `README.md` contiene el comando completo de verificación, incluida la descarga temporal
-de la librería Excel. GitHub Actions revisa sintaxis y ejecuta todos los scripts en push
+de la librería Excel. La comprobación de sintaxis incluye el Publisher:
+
+```sh
+for archivo in assets/js/*.js tests/*.js publisher/worker/src/*.js publisher/mcp/*.mjs; do
+  node --check "$archivo" || exit 1
+done
+```
+
+GitHub Actions revisa sintaxis y ejecuta todos los scripts en push
 a `main` y en pull requests, con Node.js 24. Las pruebas locales simulan las respuestas;
 no demuestran por sí solas que una métrica siga disponible en Meta para cada cuenta.
 
-El 1 de diciembre de 2026, Node.js v26.8.1 validó la sintaxis de los nueve módulos y
-los 13 scripts de prueba. Pasaron las 13 pruebas, incluida la exportación a Excel con
-`xlsx-js-style@1.2.0` descargada a un directorio temporal que se eliminó al terminar.
-Las pruebas usaron respuestas simuladas de Meta.
+El 1 de diciembre de 2026, Node.js v26.8.1 validó la sintaxis y pasó los 16 scripts,
+incluida la exportación con `xlsx-js-style@1.2.0` descargada a un directorio temporal
+que se eliminó al terminar. La prueba de interfaz simuló las respuestas del Worker.
+También se comprobó en Chrome el envío del formulario con un Worker simulado y los
+estilos y el desbordamiento horizontal de los controles a 390 y 1366 px.
 
 ## Pendientes y límites conocidos
 
 - **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
   acceso a `act_<id>` y, cuando exista, `effective_object_story_id` del creativo para
   enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
+- **Programador:** pendiente de validación con un Worker desplegado y cuentas reales
+  de Facebook e Instagram.
 - **TikTok:** existen páginas legales para preparación de sandbox; el dashboard revisado
   no tiene un módulo de conexión, analítica o publicación de TikTok implementado.
 - **Histórico:** no se reconstruyen capturas de 24/72 horas pasadas; la maduración depende

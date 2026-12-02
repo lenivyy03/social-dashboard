@@ -34,6 +34,7 @@ function selectPage(id, btn, initialView='resumen'){
   labOutcomeMonth=''; labOutcomePlatform='todos'; labOutcomeSearch='';
   renderShell(page);
   document.querySelectorAll('.vtab').forEach(t=>t.classList.toggle('active',t.dataset.v===currentView));
+  if(currentView==='programador') renderView();
   let initialized=false;
   const showProgress=()=>{
     if(currentPage?.id!==page.id||!document.getElementById('viewBody')) return;
@@ -42,7 +43,7 @@ function selectPage(id, btn, initialView='resumen'){
   };
   loadPageData(page.id,showProgress).then(showProgress).catch(e=>{
     const body=document.getElementById('viewBody');
-    if(currentPage?.id===page.id&&body) body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Error</h3><p>${esc(e.message)}</p></div>`;
+    if(currentPage?.id===page.id&&body&&currentView!=='programador') body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Error</h3><p>${esc(e.message)}</p></div>`;
   });
 }
 
@@ -118,6 +119,7 @@ function renderShell(page){
       <button class="vtab" data-v="formatos" onclick="setView('formatos')">🎬 Formatos y Horarios</button>
       <button class="vtab" data-v="analisis" onclick="setView('analisis')">🧠 Análisis</button>
       <button class="vtab" data-v="laboratorio" onclick="setView('laboratorio')">🧪 Laboratorio</button>
+      <button class="vtab" data-v="programador" onclick="setView('programador')">📅 Programador</button>
     </div>
     <div class="ptabs" id="platTabs">
       <button class="ptab" id="pt-todos" onclick="setPlat('todos')">🌐 Todos</button>
@@ -158,17 +160,23 @@ function renderView(){
   const body=document.getElementById('viewBody');
   if(!currentPage||!body) return;
   const data=cache[currentPage.id];
+  const publisherMode=currentView==='programador';
+  const hideAnalytics=currentView==='laboratorio'||publisherMode;
+  const compareMode=currentView==='comparar';
+  document.getElementById('platTabs').style.display=hideAnalytics?'none':'flex';
+  document.getElementById('monthTabsWrap').style.display=(hideAnalytics||compareMode)?'none':'flex';
+  document.getElementById('loadMoreWrap').style.display=hideAnalytics?'none':'block';
+  document.getElementById('monthTabsWrap').innerHTML=(hideAnalytics||compareMode||!data)?'':renderMonthDropdown(data);
+  document.getElementById('loadMoreWrap').innerHTML=(hideAnalytics||!data)?'':renderLoadMoreBtn(data);
+  if(publisherMode){
+    document.getElementById('subLine').textContent='Publicación programada · Facebook e Instagram';
+    viewProgramador(data);
+    return;
+  }
   if(!data){ body.innerHTML=`<div class="state-box"><div class="ico">⚠️</div><h3>Sin datos</h3></div>`; return; }
   const nFb=data.posts.filter(p=>p._plat==='FB').length, nIg=data.posts.filter(p=>p._plat==='IG').length;
   const loadNote=data.metricsLoading?' · ⏳ completando alcance y views':data.fromCache?' · ⚡ datos guardados':'';
   document.getElementById('subLine').textContent=`${loadedPeriodLabel(data)} · 📘 ${nFb} posts · ${fmt(data.fans)} seg.${data.hasIG?` | 📸 ${nIg} posts · ${fmt(data.igFans)} seg.`:''}${loadNote}`;
-  const labMode=currentView==='laboratorio';
-  const compareMode=currentView==='comparar';
-  document.getElementById('platTabs').style.display=labMode?'none':'flex';
-  document.getElementById('monthTabsWrap').style.display=(labMode||compareMode)?'none':'flex';
-  document.getElementById('loadMoreWrap').style.display=labMode?'none':'block';
-  document.getElementById('monthTabsWrap').innerHTML=(labMode||compareMode)?'':renderMonthDropdown(data);
-  document.getElementById('loadMoreWrap').innerHTML=labMode?'':renderLoadMoreBtn(data);
   if(currentView==='resumen') viewResumen(data);
   else if(currentView==='comparar') viewComparar(data);
   else if(currentView==='formatos') viewFormatos(data);
@@ -185,10 +193,12 @@ function saveTK(){const t=document.getElementById('tkInput').value.trim();if(!t)
 async function refreshCurrentPage(){
   if(!currentPage) return;
   const pageId=currentPage.id,activeView=currentView;
+  const body=document.getElementById('viewBody');
   delete cache[pageId];
   Object.keys(LS.metricSupport).forEach(key=>{ if(key.startsWith(`v25:${pageId}:`)) delete LS.metricSupport[key]; });
   LS.save();
   await deletePageDataCache(pageId).catch(()=>{});
+  if(currentPage?.id!==pageId||currentView!==activeView||document.getElementById('viewBody')!==body) return;
   selectPage(pageId,null,activeView);
 }
 function toggleSB(){document.getElementById('sidebar').classList.toggle('open');document.getElementById('sOv').classList.toggle('show');}

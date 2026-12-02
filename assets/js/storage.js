@@ -168,6 +168,7 @@ function mergePairs(existing=[],incoming=[]){
 }
 
 function buildBackupPayload(postSnapshots=[]){
+  // Lista explícita: las credenciales de Meta y del Programador son locales.
   return {
     version:2,
     exportedAt:new Date().toISOString(),

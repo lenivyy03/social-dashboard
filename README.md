@@ -20,6 +20,7 @@ o [CLAUDE.md](CLAUDE.md). Actualizar el contexto al cerrar cambios en el proyect
 - Buyer personas guardados por cliente.
 - Laboratorio de contenido con objetivos configurables y paquete para Codex.
 - Registro manual de mensajes, prospectos, ventas e ingresos.
+- Programador opcional de Facebook e Instagram, con cola compartida con el servidor MCP.
 
 ## Historial y comparación de publicaciones
 
@@ -31,7 +32,7 @@ o [CLAUDE.md](CLAUDE.md). Actualizar el contexto al cerrar cambios en el proyect
 
 Abre `index.html` en el navegador o sirve la carpeta con un servidor estático. No existe proceso de compilación ni dependencias que instalar.
 
-El Access Token se guarda solamente en el navegador. Nunca debe escribirse en los archivos del proyecto ni publicarse en GitHub.
+El Access Token de Meta se guarda en el navegador y se envía a Meta para consultar datos. Al sincronizar páginas en el Programador, el dashboard también lo envía al Worker que configuraste. Mantén las credenciales fuera de los archivos del proyecto y de GitHub.
 
 Permisos habituales de Meta:
 
@@ -41,6 +42,16 @@ Permisos habituales de Meta:
 - `read_insights`
 - `instagram_basic`
 - `instagram_manage_insights`
+
+## Programador de Facebook e Instagram
+
+1. Despliega el Worker y configura D1, R2 y los secretos siguiendo la [guía del Publisher](publisher/README.md). El mismo Worker atiende el dashboard y el servidor MCP opcional para programar desde una IA.
+2. Genera un Access Token de Meta con `pages_manage_posts` e `instagram_content_publish` además de los permisos habituales. Instagram requiere una cuenta Business vinculada a la página de Facebook.
+3. Selecciona una página y abre **📅 Programador**. Introduce la URL base HTTPS y la API Key de tu Worker y usa **Probar conexión** para guardar la configuración en ese navegador y verificar `/health` y `/api/accounts`.
+4. Usa **Sincronizar páginas con el Worker** para conectar las páginas autorizadas por tu token. El panel confirma la sincronización de la página activa y su vínculo con Instagram Business.
+5. Elige destino, formato y hora de Hermosillo. Añade archivos o URLs HTTPS públicas según el formato. La autopublicación viene activada. Si la desactivas, la pieza queda pendiente de aprobación y el Cron la puede publicar a partir de la hora indicada una vez aprobada.
+
+La cola por página permite filtrar por estado y ver el resultado y los errores de cada red. Las piezas creadas desde el dashboard o el MCP se identifican en la cola. **Publicar ahora** inicia el envío y los Reels de Instagram pueden quedar en proceso mientras Meta prepara el video. **Aprobar** habilita un borrador y **Reintentar** vuelve a programar las redes pendientes de una pieza fallida o parcial. **Cancelar** detiene lo pendiente y limpia la media asociada en R2. Para consultar un cambio posterior del Cron, usa **Actualizar cola**.
 
 ## Estructura
 
@@ -60,16 +71,21 @@ assets/
     views.js       Vistas de analítica
     reports.js     Reportes y exportación Excel
     laboratory.js Buyer personas y Laboratorio
+    scheduler.js  Conexión al Worker, formulario y cola de publicaciones
     app.js         Navegación e inicio de la aplicación
+publisher/
+  worker/          Cloudflare Workers, D1, R2 y Cron
+  mcp/server.mjs   Servidor MCP de publicación sin dependencias
 tests/             Pruebas de regresión con Node.js
 ```
 
 ## Privacidad y almacenamiento
 
 - Token de Meta: almacenamiento local del navegador.
+- Programador: URL y API Key en almacenamiento local. Al sincronizar, D1 conserva tokens de página cifrados con AES-GCM y los datos de la cola. R2 elimina los archivos temporales asociados al finalizar la publicación o cancelarla.
 - Buyer personas, borradores y resultados: almacenamiento local del navegador.
 - Snapshots por publicación: IndexedDB.
-- Respaldos: archivo JSON exportado manualmente.
+- Respaldos: archivo JSON exportado manualmente, sin tokens, configuración del Worker ni API Key.
 - GitHub contiene únicamente el código; no contiene datos privados de clientes.
 
 ## Publicación
@@ -82,7 +98,7 @@ Desde la raíz del repositorio, ejecuta las pruebas con Node.js. La prueba de Ex
 
 ```sh
 (
-  for archivo in assets/js/*.js tests/*.js; do
+  for archivo in assets/js/*.js tests/*.js publisher/worker/src/*.js publisher/mcp/*.mjs; do
     node --check "$archivo" || exit 1
   done
 

@@ -27,7 +27,8 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   y las preferencias locales. `utils.js` concentra formateo y cálculos de analítica.
 - En `assets/js/`, `meta-api.js` consulta Meta, `storage.js` administra históricos, caché y
   respaldos, `charts.js` dibuja en Canvas, `views.js` contiene las vistas, `reports.js`
-  genera reportes y Excel, `laboratory.js` maneja el Laboratorio y `app.js` lo conecta todo.
+  genera reportes y Excel, `laboratory.js` maneja el Laboratorio, `scheduler.js` el
+  Programador y `app.js` lo conecta todo.
 - `loadPageData(pageId)` carga el mes calendario actual y los tres anteriores. Meta
   devuelve lotes de 50 por red. La carga sigue la paginación dentro de esa ventana en
   segundo plano, enriquece las publicaciones con insights y guarda caché en memoria y
@@ -51,7 +52,8 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
 - El respaldo JSON v2 incluye marcas de pagado, vínculos y rechazos, perfiles, borradores,
   resultados de negocio, snapshots de seguidores y snapshots por publicación de todas
   las cuentas. La importación admite v1 y v2 y combina los datos locales. El respaldo
-  excluye tokens, caché de páginas y URLs de paginación.
+  excluye tokens, la configuración y API Key del Programador, caché de páginas y URLs
+  de paginación.
 - El Laboratorio guarda buyer personas, objetivos según red y formato, borradores y
   resultados de negocio. El paso 05 y el paquete para Codex resumen los snapshots por
   edad desde la publicación (≤24 h, >24 a 72 h, >72 h a 7 días y >7 días). Se guarda una
@@ -63,6 +65,22 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   `ads_read`, acceso a la cuenta publicitaria consultada como `act_<id>` y usar
   `effective_object_story_id` del creativo, cuando exista, para vincularlo con la
   publicación de Facebook. La tarea sigue pendiente y el marcado de pagado es manual.
+
+## Programador de Facebook e Instagram
+
+- `publisher/worker/` atiende el dashboard y `publisher/mcp/server.mjs`. El Worker
+  guarda la cola y los tokens de página cifrados en D1, sube media temporal a R2
+  y usa Cron para publicar y continuar el procesamiento de Instagram.
+- El Programador usa hora de Hermosillo y admite texto en Facebook, imagen, carrusel,
+  video y Reel. Instagram requiere una cuenta Business vinculada. Para sincronizar
+  páginas, el token de Meta requiere también `pages_manage_posts` e
+  `instagram_content_publish`. El despliegue se describe en `publisher/README.md`.
+- La conexión vive en `sd_publisher_cfg` dentro de `localStorage`. Los secretos del
+  Worker se configuran en Cloudflare. Nunca exportar `LS.publisher` ni tokens en el
+  respaldo JSON v2 y nunca guardar credenciales reales en Git.
+- Las operaciones de la interfaz quedan ligadas a la página, el token y el montaje
+  que las originaron. La cola se actualiza tras cada acción y con **Actualizar cola**.
+  TikTok sigue en preparación para Sandbox.
 
 ## Métricas de Meta — historial de depreciaciones (IMPORTANTE, cambia seguido)
 Meta mata métricas de insights cada pocos meses sin avisar mucho. Esto YA nos pasó dos
@@ -140,4 +158,11 @@ GitHub Pages no lo sirve en la raíz). Repo: github.com/lenivyy03/social-dashboa
 Las páginas estáticas `terms.html` y `privacy.html` contienen los términos y la política de
 privacidad. GitHub Actions comprueba la sintaxis y ejecuta todos los scripts de
 `tests/` en push a `main` y en pull requests. Los pasos de verificación local están
-en `README.md`.
+en `README.md`. Para comprobar la sintaxis de todos los módulos, incluidas las dos
+partes del Publisher:
+
+```sh
+for archivo in assets/js/*.js tests/*.js publisher/worker/src/*.js publisher/mcp/*.mjs; do
+  node --check "$archivo" || exit 1
+done
+```
