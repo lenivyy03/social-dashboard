@@ -82,6 +82,24 @@ async function main(){
   assert.equal(run("saveTikTokImport('page-a',fromOverview).days"),2);
   assert.equal(run("saveTikTokImport('page-a',parseTikTokCSV('Date,New followers\\n2026-07-09,4','page-a')).days"),1);
   assert.deepEqual(result("LS.tiktok['page-a'].overview[0]"),{date:'2026-07-09',views:1234,followers:6000,netFollowers:-2,newFollowers:4});
+  // Exportación real de TikTok Studio: encabezados en inglés + fechas en español sin año + Profile Views/Likes/Comments/Shares
+  run(`
+    const realOverview=[
+      '"Date","Video Views","Profile Views","Likes","Comments","Shares"',
+      '"24 de noviembre","69","0","1","0","0"',
+      '"26 de noviembre","81","1","0","0","0"',
+      '"30 de noviembre","60","0","1","0","0"'
+    ].join('\\n');
+    const parsedReal=parseTikTokCSV(realOverview,'page-b');
+  `);
+  assert.equal(run('parsedReal.skipped'),0);
+  assert.equal(run('parsedReal.overview.length'),3);
+  assert.deepEqual(result('parsedReal.overview[1]'),{
+    date:result("tiktokDate('26 de noviembre',false).dateKey"),
+    views:81,profileViews:1,likes:0,comments:0,shares:0
+  });
+  assert.equal(run("tiktokDate('28 de diciembre',false,{referenceDate:new Date('2027-01-05T12:00:00Z')}).dateKey"),'2026-12-28');
+  assert.equal(run("tiktokDate('November 24',false,{referenceDate:new Date('2026-12-02T12:00:00Z')}).dateKey"),'2026-11-24');
   assert.equal(JSON.parse(memory.get('sd_tiktok'))['page-a'].posts.length,2);
 
   const fixture=XLSX.utils.book_new();

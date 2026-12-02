@@ -50,7 +50,7 @@ function renderTikTokOverview(overview){
     <div class="card-hdr"><div class="card-title">🎵 TikTok · Overview</div></div>
     <div class="tt-overview">
       <div>${days.length} días importados · ${fmtDate(days[0].date)} a ${fmtDate(days.at(-1).date)}</div>
-      ${total('views','Visualizaciones')}${total('netFollowers','Seguidores netos')}${total('newFollowers','Nuevos seguidores')}
+      ${total('views','Visualizaciones')}${total('profileViews','Visitas al perfil')}${total('likes','Likes')}${total('comments','Comentarios')}${total('shares','Compartidos')}${total('netFollowers','Seguidores netos')}${total('newFollowers','Nuevos seguidores')}
       ${lastFollowers?`<div><strong>Seguidores</strong> ${fmt(lastFollowers.followers)} al ${fmtDate(lastFollowers.date)}</div>`:''}
     </div>
   </div>`;

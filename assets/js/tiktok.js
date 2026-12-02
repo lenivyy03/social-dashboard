@@ -15,10 +15,12 @@ const TIKTOK_HEADERS={
   followers:['followers|total followers|follower count','seguidores|total de seguidores|seguidores totales'],
   netFollowers:['net followers|net new followers','seguidores netos|nuevos seguidores netos'],
   newFollowers:['new followers','nuevos seguidores'],
-  dailyViews:['daily views|daily video views|post views','visualizaciones diarias|vistas diarias|visualizaciones de publicaciones']
+  dailyViews:['daily views|daily video views|post views','visualizaciones diarias|vistas diarias|visualizaciones de publicaciones'],
+  profileViews:['profile views','visitas al perfil|vistas del perfil|vistas al perfil|visitas de perfil']
 };
 const TIKTOK_VIDEO_METRICS=['_likes','_comments','_shares','_vviews','_reach','_avgWatchTime','_fullWatchRate'];
-const TIKTOK_DAILY_METRICS=['views','followers','netFollowers','newFollowers'];
+const TIKTOK_DAILY_METRICS=['views','profileViews','likes','comments','shares','followers','netFollowers','newFollowers'];
+const TIKTOK_DAILY_SOURCE={profileViews:'profileViews',likes:'_likes',comments:'_comments',shares:'_shares',followers:'followers',netFollowers:'netFollowers',newFollowers:'newFollowers'};
 
 function tiktokHeader(value){
   return String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -59,7 +61,7 @@ function findTikTokHeader(rows){
     if(date===undefined) continue;
     const hasIdentity=['message','videoId','link'].some(key=>columns[key]!==undefined);
     const hasVideoMetric=TIKTOK_VIDEO_METRICS.some(key=>columns[key]!==undefined);
-    const hasDailyMetric=['_vviews','dailyViews','followers','netFollowers','newFollowers'].some(key=>columns[key]!==undefined);
+    const hasDailyMetric=['_vviews','dailyViews','profileViews','followers','netFollowers','newFollowers','_likes','_comments','_shares'].some(key=>columns[key]!==undefined);
     const kind=hasIdentity&&hasVideoMetric?'posts':!hasIdentity&&columns.published===undefined&&hasDailyMetric?'overview':null;
     if(kind) return {index,columns,date,kind,spanish:matches[date].spanish,utc:/ (?:utc|gmt)$/.test(tiktokHeader(row[date]))};
   }
@@ -97,7 +99,7 @@ function tiktokWatchTime(value,spanish){
 }
 
 const TIKTOK_MONTHS=['jan|ene','feb','mar','apr|abr','may','jun','jul','aug|ago','sep|set','oct','nov','dec|dic'];
-function tiktokDate(value,spanish,{date1904=false,excelTime=false,utc=false}={}){
+function tiktokDate(value,spanish,{date1904=false,excelTime=false,utc=false,referenceDate=new Date()}={}){
   let iso;
   if(typeof value==='number'){
     const parts=XLSX.SSF.parse_date_code(value,{date1904});
@@ -108,6 +110,7 @@ function tiktokDate(value,spanish,{date1904=false,excelTime=false,utc=false}={})
     iso=String(value??'').trim();
     const local=iso.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})(?=\D|$)/);
     const named=iso.match(/^(?:([a-záéíóú]+)\.?\s+(\d{1,2})|(\d{1,2})\s+(?:de\s+)?([a-záéíóú]+)\.?)[,\s]+(?:de\s+)?(\d{4})/i);
+    const namedNoYear=!named&&iso.match(/^(?:([a-záéíóú]+)\.?\s+(\d{1,2})|(\d{1,2})\s+(?:de\s+)?([a-záéíóú]+)\.?)(?=$|[,\s]+\d{1,2}:\d{2})/i);
     if(local){
       const [,first,second,year]=local;
       const dayFirst=Number(first)>12||(Number(second)<=12&&spanish);
@@ -117,6 +120,18 @@ function tiktokDate(value,spanish,{date1904=false,excelTime=false,utc=false}={})
       const index=TIKTOK_MONTHS.findIndex(names=>names.split('|').includes(month));
       if(index<0) return null;
       iso=`${named[5]}-${String(index+1).padStart(2,'0')}-${(named[2]||named[3]).padStart(2,'0')}${iso.slice(named[0].length)}`;
+    }else if(namedNoYear){
+      const month=tiktokHeader(namedNoYear[1]||namedNoYear[4]).slice(0,3);
+      const index=TIKTOK_MONTHS.findIndex(names=>names.split('|').includes(month));
+      if(index<0) return null;
+      const m=String(index+1).padStart(2,'0'), d=(namedNoYear[2]||namedNoYear[3]).padStart(2,'0');
+      const ref=referenceDate instanceof Date&&Number.isFinite(+referenceDate)?referenceDate:new Date();
+      const refCutoff=Date.UTC(ref.getFullYear(),ref.getMonth(),ref.getDate()+2);
+      let year=ref.getFullYear();
+      if(m==='02'&&d==='29') while(year>1970&&new Date(Date.UTC(year,1,29)).getUTCMonth()!==1) year--;
+      if(Date.UTC(year,index,Number(d))>refCutoff) year--;
+      if(m==='02'&&d==='29') while(year>1970&&new Date(Date.UTC(year,1,29)).getUTCMonth()!==1) year--;
+      iso=`${year}-${m}-${d}${iso.slice(namedNoYear[0].length)}`;
     }
   }
   const parts=iso.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ,]+(\d{1,2}):(\d{2})(?::(\d{2})(\.\d{1,3})?)?\s*(am|pm|[ap]\.\s*m\.)?\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})?)?$/i);
@@ -169,7 +184,8 @@ function parseTikTokRows(rows,header,pageId,{formatCell,date1904=false}={}){
     if(kind==='overview'){
       const daily={date:date.dateKey};
       TIKTOK_DAILY_METRICS.forEach(key=>{
-        const metric=tiktokNumber(key==='views'?(value('dailyViews')??value('_vviews')):value(key),spanish);
+        const raw=key==='views'?(value('dailyViews')??value('_vviews')):value(TIKTOK_DAILY_SOURCE[key]);
+        const metric=tiktokNumber(raw,spanish);
         if(metric!==null&&(metric>=0||key==='netFollowers')) daily[key]=metric;
       });
       if(Object.keys(daily).length>1) result.overview.push(daily);
@@ -309,13 +325,15 @@ async function importTikTokFile(input){
     else throw new Error('Selecciona un archivo CSV o XLSX.');
     const {added,updated,days,skipped}=saveTikTokImport(pageId,parsed);
     imported=!!(added||updated||days);
-    const videoCount=`${added} ${added===1?'video nuevo':'videos nuevos'} · ${updated} ${updated===1?'actualizado':'actualizados'}`;
-    const dayCount=days?` · ${days} ${days===1?'día guardado':'días guardados'} de Overview`:'';
-    message=imported?videoCount+dayCount:'El archivo tiene encabezados reconocidos pero ninguna fila válida.';
+    const parts=[];
+    if(added||updated) parts.push(`${added} ${added===1?'video nuevo':'videos nuevos'} · ${updated} ${updated===1?'actualizado':'actualizados'}`);
+    if(days) parts.push(`${days} ${days===1?'día guardado':'días guardados'} de Overview`);
+    message=imported?parts.join(' · '):'El archivo tiene encabezados reconocidos pero ninguna fila válida.';
     if(skipped) message+=` · ${skipped} ${skipped===1?'fila omitida':'filas omitidas'}`;
-    if(imported&&parsed.posts.length){
+    if(imported){
       const hints=[];
-      if(monthFilter&&!parsed.posts.some(p=>monthKey(p._dt)===monthFilter)) hints.push('cambia Periodo para ver los meses importados');
+      const hasInMonth=(parsed.posts.some(p=>monthKey(p._dt)===monthFilter))||(parsed.overview.some(row=>row.date.startsWith(monthFilter)));
+      if(monthFilter&&!hasInMonth) hints.push('cambia Periodo para ver los datos importados');
       if(platFilter==='fb'||platFilter==='ig') hints.push('cambia la red a Todos o TikTok');
       if(hints.length) message+=` · ${hints.join(' y ')}`;
     }

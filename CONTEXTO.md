@@ -294,10 +294,12 @@ limpieza por cliente con archivos de prueba a 390 y 1366 px.
 - **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
   acceso a `act_<id>` y, cuando exista, `effective_object_story_id` del creativo para
   enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
-- **TikTok:** analítica implementada por importación local CSV/XLSX de TikTok Studio y
+- **TikTok:** analítica implementada por importación local CSV/XLSX de TikTok Studio
+  (probada con `Overview.csv` real de TikTok Studio con fechas sin año tipo
+  `24 de noviembre` y columnas `Profile Views`/`Likes`/`Comments`/`Shares`) y
   publicación implementada en modo asistido (Opción B) para PC y celular. Se decidió no
   depender de la auditoría Direct Post de TikTok (que rechaza herramientas internas de
-  agencia). Queda por probar con archivos reales exportados de TikTok Studio.
+  agencia). Queda por validar con un `Content.csv` real de TikTok Studio cuando exista.
 - **Histórico:** no se reconstruyen capturas de 24/72 horas pasadas; la maduración depende
   de observaciones efectivamente guardadas al consultar métricas.
 - **Disponibilidad de Meta:** permisos, formato y depreciaciones pueden dejar métricas

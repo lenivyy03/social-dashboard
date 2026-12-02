@@ -204,7 +204,10 @@ function renderView(){
   const nFb=data.posts.filter(p=>p._plat==='FB').length, nIg=data.posts.filter(p=>p._plat==='IG').length;
   const loadNote=data.metricsLoading?' · ⏳ completando alcance y views':data.fromCache?' · ⚡ datos guardados':'';
   const metaLine=meta?`${loadedPeriodLabel(meta)} de Meta · 📘 ${nFb} posts · ${fmt(data.fans)} seg.${data.hasIG?` | 📸 ${nIg} posts · ${fmt(data.igFans)} seg.`:''}${loadNote}`:'';
-  const tiktokLine=tiktok?`🎵 TikTok Studio · ${tiktok.posts.length} videos importados`:'';
+  const ttParts=[];
+  if(tiktok?.posts.length) ttParts.push(`${tiktok.posts.length} ${tiktok.posts.length===1?'video':'videos'}`);
+  if(tiktok?.overview.length) ttParts.push(`${tiktok.overview.length} ${tiktok.overview.length===1?'día':'días'} de Overview`);
+  const tiktokLine=ttParts.length?`🎵 TikTok Studio · ${ttParts.join(' · ')}`:'';
   document.getElementById('subLine').textContent=([platFilter==='tt'?'':metaLine,tiktokLine].filter(Boolean)).join(' | ');
   if(currentView==='resumen') viewResumen(data);
   else if(currentView==='comparar') viewComparar(data);
