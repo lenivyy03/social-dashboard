@@ -36,6 +36,37 @@ async function fetchPeriodPages(path,t,maxPages=20){
   return items;
 }
 
+async function fetchRemainingRecentPages(initialNext,mapFn=x=>x,maxPages=10){
+  const items=[],seen=new Set();
+  let next=initialNext,pagesLoaded=0;
+  while(next&&pagesLoaded<maxPages&&!seen.has(next)){
+    seen.add(next);
+    const response=await apiUrl(next);
+    const raw=(response.data||[]).map(mapFn);
+    if(!raw.length) break;
+    items.push(...filterRecentPosts(raw));
+    pagesLoaded++;
+    if(!shouldContinueRecentPaging(raw)) return {items,next:null};
+    next=response.paging?.next||null;
+  }
+  return {items,next:next||null};
+}
+
+async function loadFollowerYear(pageId,year){
+  const data=cache[pageId];
+  if(!data) return [];
+  const y=String(year);
+  if(!data.followerHistory) data.followerHistory={fb:[],fbByYear:{},ig:{rows:[],windowDays:30,year:Number(y)},year:Number(y),loaded:false};
+  if(!data.followerHistory.fbByYear) data.followerHistory.fbByYear={};
+  if(Array.isArray(data.followerHistory.fbByYear[y])) return data.followerHistory.fbByYear[y];
+  const t=window._pt?.[pageId]||TOKEN;
+  if(!t) return [];
+  const rows=await fetchPageFollowerHistory(pageId,t,Number(y));
+  data.followerHistory.fbByYear[y]=rows;
+  savePageDataCache(pageId,data).catch(()=>{});
+  return rows;
+}
+
 function loadedHistoryMonthSpan(posts,now=new Date()){
   if(!posts.length)return 4;
   const oldest=posts.reduce((min,post)=>{const date=new Date(post.created_time);return !min||date<min?date:min;},null);
@@ -117,7 +148,7 @@ async function loadPageData(pageId,onProgress){
   try{
     const saved=await getPageDataCache(pageId);
     if(saved){
-      cache[pageId]=saved; recordSnapshot(pageId,saved.fans,saved.hasIG&&saved.igFans>0?saved.igFans:undefined,saved.posts); onProgress?.('cache');
+      cache[pageId]=saved; recordSnapshot(pageId,saved.fans,saved.igFans??undefined,saved.posts,[]); onProgress?.('cache');
       // Si ya cubre toda la ventana, dos horas de caché bastan. Si aún había
       // paginación, se muestra al instante y se actualiza en segundo plano.
       if(saved.completeWindow&&saved.followerHistory?.loaded) return;
@@ -148,18 +179,39 @@ async function loadPageData(pageId,onProgress){
   const igRaw=(mr.data||[]).map(igMediaToPost);
   const igPosts=filterRecentPosts(igRaw);
   const posts=prepareLoadedPosts(filterRecentPosts([...fbPosts,...igPosts]));
-  const fans=pi.fan_count||pi.followers_count||0,igFans=ii.followers_count||0;
-  cache[pageId]={posts,fans,igFans,hasIG:!!igId,debug,followerHistory:{fb:[],ig:{rows:[],windowDays:30,year:followerYear},year:followerYear,loaded:false},paging:{fb:shouldContinueRecentPaging(fbRaw)?(pr.paging?.next||null):null,ig:shouldContinueRecentPaging(igRaw)?(mr.paging?.next||null):null},loadedMonths:4,allHistoryLoaded:false,loadingMore:false,metricsLoading:true,fromCache:false};
+  const fans=pi.fan_count||pi.followers_count||0,fbFollowers=pi.followers_count??null,igFans=ii.followers_count??null;
+  const fbNext=shouldContinueRecentPaging(fbRaw)?(pr.paging?.next||null):null;
+  const igNext=shouldContinueRecentPaging(igRaw)?(mr.paging?.next||null):null;
+  cache[pageId]={posts,fans,fbFollowers,igFans,hasIG:!!igId,debug,followerHistory:{fb:[],fbByYear:{},ig:{rows:[],windowDays:30,year:followerYear},year:followerYear,loaded:false},paging:{fb:fbNext,ig:igNext},loadedMonths:4,allHistoryLoaded:false,loadingMore:false,metricsLoading:true,fromCache:false};
   onProgress?.('base');
+
+  // Si la ventana de 4 meses excede 50 publicaciones, completa el resto en segundo plano.
+  const [extraFb,extraIg]=await Promise.all([
+    fbNext?fetchRemainingRecentPages(fbNext,p=>{p._plat='FB';p._fmt=getFormat(p);return p;}).catch(()=>({items:[],next:fbNext})):Promise.resolve({items:[],next:null}),
+    igNext?fetchRemainingRecentPages(igNext,igMediaToPost).catch(()=>({items:[],next:igNext})):Promise.resolve({items:[],next:null})
+  ]);
+  if(extraFb.items.length){
+    const seenFb=new Set(fbPosts.map(p=>p.id));
+    extraFb.items.forEach(p=>{if(!seenFb.has(p.id)){seenFb.add(p.id);fbPosts.push(p);}});
+  }
+  if(extraIg.items.length){
+    const seenIg=new Set(igPosts.map(p=>p.id));
+    extraIg.items.forEach(p=>{if(!seenIg.has(p.id)){seenIg.add(p.id);igPosts.push(p);}});
+  }
+  cache[pageId].paging={fb:extraFb.next,ig:extraIg.next};
+  if(extraFb.items.length||extraIg.items.length){
+    cache[pageId].posts=prepareLoadedPosts([...fbPosts,...igPosts]);
+  }
 
   // Las métricas de ambas redes se completan en paralelo mientras la interfaz ya es visible.
   const [fbDebug,igDebug,fbFollowerHistory,igFollowerHistory]=await Promise.all([enrichFBPosts(fbPosts,t,pageId),enrichIGPosts(igPosts,t,pageId),followerHistoryTask,igFollowerHistoryTask]);
   debug.fb=fbDebug.fb; debug.fbVideo=fbDebug.fbVideo;
   debug.igPhoto=igDebug.igPhoto; debug.igVideo=igDebug.igVideo;
   cache[pageId].followerHistory.fb=fbFollowerHistory;
+  cache[pageId].followerHistory.fbByYear[String(followerYear)]=fbFollowerHistory;
   cache[pageId].followerHistory.ig=igFollowerHistory;
   cache[pageId].followerHistory.loaded=true;
-  prepareLoadedPosts(posts);
+  cache[pageId].posts=prepareLoadedPosts([...fbPosts,...igPosts]);
   cache[pageId].metricsLoading=false;
   onProgress?.('followers');
 
@@ -167,7 +219,7 @@ async function loadPageData(pageId,onProgress){
   // Diferencias de 1+ día siguen pidiendo confirmación manual en "Vincular piezas".
   autoLinkSameDay(fbPosts,igPosts);
 
-  recordSnapshot(pageId,fans,igId&&ii.followers_count!==undefined?igFans:undefined,posts);
+  recordSnapshot(pageId,fans,igFans??undefined,cache[pageId].posts);
   savePageDataCache(pageId,cache[pageId]).catch(e=>console.warn('No se guardó la caché:',e.message));
 }
 
@@ -307,7 +359,7 @@ async function loadMorePosts(pageId,rangeChoice='1'){
     data.loadedMonths=loadAll?loadedHistoryMonthSpan(data.posts):loadedMonthCount(data)+months;
     if(loadAll){data.allHistoryLoaded=true;data.paging={fb:null,ig:null};}
     autoLinkSameDay(data.posts.filter(p=>p._plat==='FB'),data.posts.filter(p=>p._plat==='IG'));
-    recordSnapshot(pageId,data.fans,data.hasIG&&data.igFans>0?data.igFans:undefined,data.posts);
+    recordSnapshot(pageId,data.fans,data.igFans??undefined,data.posts,[...newFb,...newIg]);
     savePageDataCache(pageId,data).catch(e=>console.warn('No se guardó la caché:',e.message));
   }catch(e){ alert('No se pudo cargar el periodo histórico: '+e.message); }
   data.loadingMore=false;

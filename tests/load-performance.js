@@ -22,7 +22,7 @@ for(const file of ['assets/js/state.js','assets/js/utils.js','assets/js/meta-api
     globalThis.__starts=[];globalThis.__progress=[];
     getPageDataCache=async()=>null;
     savePageDataCache=async()=>{};
-    recordSnapshot=()=>{};
+    recordSnapshot=(...args)=>{globalThis.__snapshot=args;};
     autoLinkSameDay=()=>{};
     const recentPostDate=new Date().toISOString();
     api=async path=>{
@@ -53,6 +53,17 @@ for(const file of ['assets/js/state.js','assets/js/utils.js','assets/js/meta-api
   assert.equal(vm.runInContext("cache['page-1'].followerHistory.ig.rows[0].value",context),1);
   assert.equal(vm.runInContext("cache['page-1'].followerHistory.ig.windowDays",context),30);
   assert.equal(vm.runInContext("cache['page-1'].followerHistory.loaded",context),true);
+  assert.equal(context.__snapshot[4],undefined,'La consulta nueva usa todos los posts observados');
+
+  await vm.runInContext(`
+    const saved={...cache['page-1'],completeWindow:true};
+    cache={};
+    getPageDataCache=async()=>saved;
+    api=async()=>{throw new Error('No se debe consultar Meta con caché completa');};
+    loadPageData('page-1');
+  `,context);
+  assert.equal(context.__snapshot[3].length,2,'Se conserva el resumen de la página');
+  assert.equal(context.__snapshot[4].length,0,'Leer la caché no genera otra observación por post');
 
   console.log('Load performance test OK: redes paralelas y render progresivo.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

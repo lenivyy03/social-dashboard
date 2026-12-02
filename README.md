@@ -2,6 +2,13 @@
 
 Dashboard local de analítica para Facebook e Instagram, diseñado para comparar contenido orgánico y pagado, conservar históricos y preparar análisis estratégicos por cliente.
 
+## Contexto para retomar el proyecto
+
+[CONTEXTO.md](CONTEXTO.md) reúne el estado actual, las funcionalidades implementadas,
+el historial de mejoras, las decisiones y los pendientes. Para dar contexto en otro chat
+o agente, empezar por ese archivo y leer también las reglas de [AGENTS.md](AGENTS.md)
+o [CLAUDE.md](CLAUDE.md). Actualizar el contexto al cerrar cambios en el proyecto.
+
 ## Funciones principales
 
 - Lectura de páginas, publicaciones e insights mediante Meta Graph API.

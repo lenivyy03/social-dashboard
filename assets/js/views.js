@@ -4,8 +4,9 @@ function viewResumen(data){
   const org=posts.filter(p=>!p._paid);
   const avgEng=avg(posts.map(p=>p._eng));
   const avgEngOrg=avg(org.map(p=>p._eng));
-  const avgReach=avg(posts.map(p=>p._reach));
-  const er=avgReach>0?((avgEng/avgReach)*100).toFixed(1)+'%':'—';
+  const postsWithReach=posts.filter(p=>p._reach>0);
+  const avgReach=avg(postsWithReach.map(p=>p._reach));
+  const er=postsWithReach.length&&avgReach>0?((avg(postsWithReach.map(p=>p._eng))/avgReach)*100).toFixed(1)+'%':'—';
   const followerYear=data.followerHistory?.year||new Date().getFullYear();
   const fbRows=data.followerHistory?.fb||[],igWindow=instagramFollowerWindow(data),igRows=igWindow.rows;
   const fbGained=fbRows.length?fbRows.reduce((total,row)=>total+(Number(row.value)||0),0):null;
@@ -85,11 +86,12 @@ function platTotalsTable(data){
 }
 
 function growthYearControl(pageId){
+  const currentYear=new Date().getFullYear();
   const snapshotYears=(LS.snaps[pageId]||[]).map(s=>s.date.slice(0,4));
+  const fbByYear=Object.keys(cache[pageId]?.followerHistory?.fbByYear||{});
   const metaYears=(cache[pageId]?.followerHistory?.fb||[]).map(s=>s.date.slice(0,4));
   const igYears=instagramFollowerWindow(cache[pageId]).rows.map(s=>s.date.slice(0,4));
-  const years=[...new Set([...snapshotYears,...metaYears,...igYears])].sort().reverse();
-  if(!years.length) years.push(String(new Date().getFullYear()));
+  const years=[...new Set([String(currentYear),String(currentYear-1),...snapshotYears,...fbByYear,...metaYears,...igYears])].sort().reverse();
   if(!growthYear||!years.includes(String(growthYear))) growthYear=years[0];
   return `<label class="period-control compact"><span>Año</span>
     <select class="period-select" onchange="setGrowthYear(this.value)">
@@ -98,7 +100,15 @@ function growthYearControl(pageId){
   </label>`;
 }
 
-function setGrowthYear(year){ growthYear=String(year); drawGrowth(currentPage.id); }
+function setGrowthYear(year){
+  growthYear=String(year);
+  drawGrowth(currentPage.id);
+  const fh=cache[currentPage.id]?.followerHistory;
+  if(typeof loadFollowerYear==='function'&&(!fh?.fbByYear||!Array.isArray(fh.fbByYear[growthYear]))){
+    const requestedYear=growthYear,pageId=currentPage.id;
+    loadFollowerYear(pageId,requestedYear).then(()=>{if(currentPage?.id===pageId&&growthYear===requestedYear)drawGrowth(pageId);}).catch(()=>{});
+  }
+}
 
 function buildAnnualFollowerSeries(rows,year,now=new Date()){
   const y=Number(year),currentYear=now.getFullYear();
@@ -132,11 +142,13 @@ function snapshotDeltaPoints(snaps,key,year){
 
 function drawGrowth(pageId){
   const allSnaps=LS.snaps[pageId]||[];
-  const metaHistory=cache[pageId]?.followerHistory?.fb||[],igWindow=instagramFollowerWindow(cache[pageId]);
+  const fh=cache[pageId]?.followerHistory;
+  const igWindow=instagramFollowerWindow(cache[pageId]);
   const area=document.getElementById('growthArea');
   if(!area) return;
-  const years=[...new Set([...allSnaps.map(s=>s.date.slice(0,4)),...metaHistory.map(s=>s.date.slice(0,4)),...igWindow.rows.map(s=>s.date.slice(0,4))])].sort().reverse();
-  if(!growthYear||!years.includes(String(growthYear))) growthYear=years[0]||String(new Date().getFullYear());
+  const years=[...new Set([...allSnaps.map(s=>s.date.slice(0,4)),...Object.keys(fh?.fbByYear||{}),...(fh?.fb||[]).map(s=>s.date.slice(0,4)),...igWindow.rows.map(s=>s.date.slice(0,4))])].sort().reverse();
+  if(!growthYear) growthYear=years[0]||String(new Date().getFullYear());
+  const metaHistory=(fh?.fbByYear&&Array.isArray(fh.fbByYear[String(growthYear)]))?fh.fbByYear[String(growthYear)]:(fh?.fb||[]);
   const fbMeta=cumulativeFollowerPoints(metaHistory,growthYear),fbLocal=snapshotDeltaPoints(allSnaps,'fans',growthYear);
   const igLocal=cache[pageId]?.hasIG?snapshotDeltaPoints(allSnaps,'igFans',growthYear):[],igMeta=cumulativeFollowerPoints(igWindow.rows,growthYear);
   const fbPoints=fbMeta.length?fbMeta:fbLocal;
@@ -154,7 +166,7 @@ function drawGrowth(pageId){
   const igMissing=!igPoints.length&&cache[pageId]?.hasIG?`<div class="growth-missing-ig">Instagram aún no tiene serie: se irá acumulando cada día que abras el dashboard.</div>`:'';
   area.innerHTML=`<div class="growth-legend">${series.map(item=>`<span><i style="background:${item.color}"></i>${item.label}</span>`).join('')}</div><div class="growth-source">Crecimiento acumulado dentro del periodo · ${sourceParts.join(' · ')}</div>${igMissing}<canvas id="cGrowth"></canvas>`;
   const c=document.getElementById('cGrowth');
-  const W=c.parentElement.clientWidth,H=180; setupCanvas(c,W,H);
+  const W=Math.max(220,c.parentElement?.clientWidth||320),H=180; setupCanvas(c,W,H);
   multiLineChart(c.getContext('2d'),W,H,series);
 }
 
@@ -234,8 +246,8 @@ function viewComparar(data){
       </div>
       <div class="chart-axis-guide"><span><strong>Eje X:</strong> ${chartOrderHelp}</span><span><strong>Eje Y:</strong> ${metric.label} · ${metric.help}</span></div>
       ${compareMonthB?`<div class="compare-chart-grid">
-        <div class="compare-chart-panel"><div class="compare-chart-title">${monthALabel} <span>${chartPosts.filter(p=>monthKey(p._dt)===compareMonthA).length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsA"></canvas></div>
-        <div class="compare-chart-panel"><div class="compare-chart-title">${monthBLabel} <span>${chartPosts.filter(p=>monthKey(p._dt)===compareMonthB).length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsB"></canvas></div>
+        <div class="compare-chart-panel"><div class="compare-chart-title">${monthALabel} <span>${monthATablePosts.length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsA"></canvas></div>
+        <div class="compare-chart-panel"><div class="compare-chart-title">${monthBLabel} <span>${monthBTablePosts.length} posts</span></div><div class="compare-chart-metric">${metric.label}</div><canvas id="cBarsB"></canvas></div>
       </div>`:'<canvas id="cBars"></canvas>'}
     </div>
     ${compareMonthB?`<div class="compare-table-grid">
@@ -252,15 +264,13 @@ function viewComparar(data){
       <div class="tbl-wrap" id="tblWrap"></div>
     </div>`}`;
   if(compareMonthB){
-    const monthAPosts=chartPosts.filter(p=>monthKey(p._dt)===compareMonthA);
-    const monthBPosts=chartPosts.filter(p=>monthKey(p._dt)===compareMonthB);
-    const sharedMax=Math.max(...chartPosts.map(p=>p[metric.key]||0),1);
-    drawBars(monthAPosts,'cBarsA',metric.key,sharedMax,compareChartOrder);
-    drawBars(monthBPosts,'cBarsB',metric.key,sharedMax,compareChartOrder);
+    const sharedMax=Math.max(...posts.map(p=>p[metric.key]||0),1);
+    drawBars(monthATablePosts,'cBarsA',metric.key,sharedMax,compareChartOrder);
+    drawBars(monthBTablePosts,'cBarsB',metric.key,sharedMax,compareChartOrder);
     renderMonthCompareTable(monthATablePosts,'tblWrapA',metric);
     renderMonthCompareTable(monthBTablePosts,'tblWrapB',metric);
   }else{
-    drawBars(chartPosts,'cBars',metric.key,null,compareChartOrder);
+    drawBars(posts,'cBars',metric.key,null,compareChartOrder);
     renderTable(posts,metric);
   }
 }
@@ -464,7 +474,8 @@ function renderMonthCompareTable(posts,targetId,metric){
   const sorted=orderComparePosts(posts,metric.key,compareChartOrder);
   const platform=p=>p._plat==='IG'?'📸':p._plat==='FB'?'📘':'📘📸';
   const rows=sorted.map(p=>{
-    const fmtTag=`tag-${p._fmt.toLowerCase().replace('á','a')}`;
+    const isMerged=p._fmt.includes('/');
+    const fmtTag=isMerged?'':`tag-${p._fmt.toLowerCase().replace('á','a')}`;
     const value=p[metric.key]||0;
     return `<tr>
       <td class="mini-date">${fmtDate(p.created_time)}</td>
@@ -480,10 +491,17 @@ function renderMonthCompareTable(posts,targetId,metric){
 }
 
 function togglePaid(id){
-  LS.paid[id]=!LS.paid[id];
-  if(!LS.paid[id]) delete LS.paid[id];
+  const pair=String(id).startsWith('pair_')?LS.pairs.find(p=>`pair_${p.fb}_${p.ig}`===id):null;
+  const targets=pair?[pair.fb,pair.ig]:[id];
+  const nextPaid=pair?!(LS.paid[pair.fb]||LS.paid[pair.ig]):!LS.paid[id];
+  if(pair) delete LS.paid[id];
+  targets.forEach(targetId=>{
+    if(nextPaid) LS.paid[targetId]=true;
+    else delete LS.paid[targetId];
+  });
   LS.save();
-  Object.values(cache).forEach(d=>d.posts?.forEach(p=>{ if(p.id===id) p._paid=!!LS.paid[id]; }));
+  const targetSet=new Set(targets);
+  Object.values(cache).forEach(d=>d.posts?.forEach(p=>{ if(targetSet.has(p.id)) p._paid=!!LS.paid[p.id]; }));
   renderView();
 }
 
@@ -579,7 +597,7 @@ function viewAnalisis(data){
   };
   const trendHtml=(label,value,color)=>`<div class="network-trend"><span style="color:${color}">${label}</span><strong class="${value===null?'':value>=0?'positive':'negative'}">${value===null?'Datos insuficientes':`${value>=0?'▲ +':'▼ '}${value}%`}</strong><small>${value===null?'Se necesitan 10 posts orgánicos':'Últimos 5 vs 5 anteriores'}</small></div>`;
   const rankHtml=(list,color)=>list.map(row=>{const post=row.post,img=post.full_picture||'';return `<div class="rank-post">
-    ${img?`<img class="rank-thumb" src="${img}" onerror="this.parentElement.innerHTML='📝'"/>`:'<div class="rank-thumb">📝</div>'}
+    ${img?`<img class="rank-thumb" src="${img}" onerror="this.outerHTML='<div class=&quot;rank-thumb&quot;>📝</div>'"/>`:'<div class="rank-thumb">📝</div>'}
     <div class="rank-info"><div class="rank-text">${esc(post.message?.slice(0,45)||'Sin texto')}</div><div class="rank-meta">${post._plat} · ${fmtDate(post.created_time)} · ${post._fmt} · ER ${row.er.toFixed(2)}% (${row.label})</div></div>
     <div class="rank-score" style="color:${color}">${row.score.toFixed(1)}/10${row.sampleSmall?'<small>muestra chica</small>':''}</div></div>`;}).join('');
   const bottomPanel=ranked.length>=6
@@ -600,36 +618,90 @@ function viewAnalisis(data){
 }
 
 // ════════ COMPARE PAGES ════════
+const COMPARE_POST_LIMIT=15;
+
+function summarizePageComparison(posts,followers){
+  const counts={FB:0,IG:0},actual=[],estimated=[];
+  const engagements=posts.map(post=>{
+    counts[post._plat]++;
+    // El endpoint ligero de Instagram solo entrega likes y comentarios.
+    const engagement=(post._likes||0)+(post._comments||0)+(post._plat==='FB'?(post._shares||0):0);
+    // _reach también puede contener impresiones o vistas. Verifica su origen.
+    const reach=post._plat==='FB'?post._ins?.post_impressions_unique:post._ins?.reach;
+    const fans=followers[post._plat];
+    if(reach>0) actual.push(engagement/reach*100);
+    if(fans>0) estimated.push(engagement/fans*100);
+    return engagement;
+  });
+  const rates=actual.length?actual:estimated;
+  return {counts,n:posts.length,avgEng:posts.length?Number(avg(engagements).toFixed(1)):null,
+    er:rates.length?avg(rates):null,erSample:rates.length,erActual:actual.length>0};
+}
+
+async function loadPageComparison(page){
+  const data=cache[page.id],igId=page.instagram_business_account?.id;
+  const fbFollowers=data?.fbFollowers??page.followers_count??(data?.fans>0?data.fans:(page.fan_count>0?page.fan_count:null));
+  if(data){
+    const fb=data.posts.filter(post=>post._plat==='FB').slice(0,COMPARE_POST_LIMIT);
+    const ig=data.posts.filter(post=>post._plat==='IG').slice(0,COMPARE_POST_LIMIT);
+    const followers={FB:fbFollowers,IG:igId?data.igFans??null:null};
+    return {page,followers,...summarizePageComparison([...fb,...ig],followers),errors:[]};
+  }
+
+  const t=window._pt?.[page.id]||TOKEN;
+  const [fb,ig,igProfile]=await Promise.allSettled([
+    api(`/${page.id}/posts?fields=id,created_time,likes.summary(true),comments.summary(true),shares&limit=${COMPARE_POST_LIMIT}`,t),
+    igId?api(`/${igId}/media?fields=id,timestamp,like_count,comments_count&limit=${COMPARE_POST_LIMIT}`,t):null,
+    igId?api(`/${igId}?fields=followers_count`,t):null
+  ]);
+  const fbPosts=(fb.value?.data||[]).slice(0,COMPARE_POST_LIMIT).map(post=>({...post,_plat:'FB'}));
+  const igPosts=(ig.value?.data||[]).slice(0,COMPARE_POST_LIMIT).map(igMediaToPost);
+  const followers={FB:fbFollowers,IG:igProfile.value?.followers_count??null};
+  const errors=[fb.status==='rejected'?'Posts FB':null,ig.status==='rejected'?'Posts IG':null,igProfile.status==='rejected'?'Seguidores IG':null].filter(Boolean);
+  return {page,followers,...summarizePageComparison(prepareLoadedPosts([...fbPosts,...igPosts]),followers),errors};
+}
+
 async function showCompare(){
   document.querySelectorAll('.pg-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('cmpBtn').classList.add('active'); closeSB();
   const c=document.getElementById('pgContent');
   document.getElementById('welcome').style.display='none'; c.style.display='block';
-  c.innerHTML=`<div class="main-header"><div><div class="main-title">Comparar Todas</div><div class="main-sub">Vista general de tus negocios</div></div></div>
-    <div class="cmp-grid" id="cGrid">${sk(pages.length,180)}</div>
+  c.innerHTML=`<div class="main-header"><div><div class="main-title">Comparar Todas</div><div class="main-sub">Hasta ${COMPARE_POST_LIMIT} posts recientes disponibles por red · Interacciones: likes y comentarios en ambas redes, más compartidos en Facebook</div></div></div>
+    <div class="cmp-grid" id="cGrid" aria-busy="true">${pages.map(()=>'<div class="skel cmp-skel" aria-hidden="true"></div>').join('')}</div>
     <div class="card-box"><div class="card-hdr"><div class="card-title">Engagement Promedio por Página</div></div><canvas id="cmpBars"></canvas></div>`;
-  const results=await Promise.allSettled(pages.map(async p=>{
-    const t=window._pt[p.id]||TOKEN;
-    try{
-      const r=await api(`/${p.id}/posts?fields=id,likes.summary(true),comments.summary(true),shares&limit=15`,t);
-      const posts=r.data||[];
-      const eng=posts.map(x=>(x.likes?.summary?.total_count||0)+(x.comments?.summary?.total_count||0)+(x.shares?.count||0));
-      return{...p,avgEng:Math.round(avg(eng)),n:posts.length};
-    }catch{return{...p,avgEng:0,n:0};}
-  }));
-  const vals=results.map(r=>r.value);
-  document.getElementById('cGrid').innerHTML=vals.map(p=>{
-    const pic=p.picture?.data?.url||''; const fans=p.fan_count||p.followers_count||0;
-    return `<div class="cmp-card"><div class="cmp-pic">${pic?`<img src="${pic}"/>`:'👤'}</div>
-      <div class="cmp-name">${esc(p.name)}</div><div class="cmp-fans">${fmt(fans)} seg.${p.instagram_business_account?' · 📸':''}</div>
-      <div class="cmp-stats">
-        <div><div class="csv2 bl">${fmt(fans)}</div><div class="csl2">Seguidores</div></div>
-        <div><div class="csv2 pu">${p.n}</div><div class="csl2">Posts</div></div>
-        <div><div class="csv2 gr">${fmt(p.avgEng)}</div><div class="csl2">Avg Eng</div></div>
-        <div><div class="csv2 ye">${fans>0?((p.avgEng/fans)*100).toFixed(1)+'%':'—'}</div><div class="csl2">ER Est.</div></div>
-      </div></div>`;
+  const grid=document.getElementById('cGrid');
+  const results=await Promise.all(pages.map(loadPageComparison));
+  if(document.getElementById('cGrid')!==grid) return;
+
+  grid.innerHTML=results.map(({page,followers,counts,n,avgEng,er,erSample,erActual,errors},index)=>{
+    const pic=page.picture?.data?.url;
+    const erLabel=erActual?'ER · alcance real':er===null?'ER sin datos':'ER est. sobre seguidores';
+    return `<button type="button" class="cmp-card" data-page-id="${esc(page.id)}" aria-label="Abrir ${esc(page.name)}" aria-describedby="cmp-stats-${index}">
+      <span class="cmp-pic" aria-hidden="true">${pic?`<img src="${esc(pic)}" alt="">`:'👤'}</span>
+      <span class="cmp-name">${esc(page.name)}</span>
+      <span class="cmp-stats" id="cmp-stats-${index}">
+        <span><strong class="csv2 bl">${fmt(followers.FB)}</strong><small class="csl2">Seguidores FB</small></span>
+        <span><strong class="csv2 pu">${fmt(followers.IG)}</strong><small class="csl2">Seguidores IG</small></span>
+        <span><strong class="csv2 pu">${n}</strong><small class="csl2">Posts · ${counts.FB} FB / ${counts.IG} IG</small></span>
+        <span><strong class="csv2 gr">${fmt(avgEng)}</strong><small class="csl2">Engagement promedio</small></span>
+        <span class="cmp-er"><strong class="csv2 ye">${er===null?'—':er.toFixed(2)+'%'}</strong><small class="csl2">${erLabel}${erSample?` · ${erSample} de ${n} posts`:''}</small></span>
+        ${errors.length?`<span class="cmp-note">Datos de Meta no disponibles · ${errors.join(', ')}</span>`:''}
+      </span>
+    </button>`;
   }).join('');
+  grid.setAttribute('aria-busy','false');
+  grid.querySelectorAll('.cmp-card').forEach(card=>card.addEventListener('click',()=>selectPage(card.dataset.pageId)));
   const c2=document.getElementById('cmpBars');
-  const W=c2.parentElement.clientWidth-36,H=200; setupCanvas(c2,W,H);
-  barChartLabeled(c2.getContext('2d'),W,H,vals.map(p=>p.avgEng),vals.map(p=>p.name.slice(0,12)),'#111111');
+  const chartRows=results.filter(result=>result.avgEng!==null);
+  if(!chartRows.length){
+    if(typeof document.createElement==='function'){
+      const empty=document.createElement('div');
+      empty.className='empty-panel';
+      empty.textContent='Sin publicaciones disponibles para graficar.';
+      c2.replaceWith(empty);
+    }else c2.replaceWith('Sin publicaciones disponibles para graficar.');
+    return;
+  }
+  const W=Math.max(220,(c2.parentElement?.clientWidth||320)-36),H=200; setupCanvas(c2,W,H);
+  barChartLabeled(c2.getContext('2d'),W,H,chartRows.map(result=>result.avgEng),chartRows.map(result=>result.page.name.slice(0,12)),'#111111');
 }

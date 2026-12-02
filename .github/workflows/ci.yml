@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          for file in assets/js/*.js tests/*.js; do
+            node --check "$file"
+          done
+      - name: Run regression tests
+        shell: bash
+        run: |
+          test_dir=$(mktemp -d)
+          trap 'rm -rf -- "$test_dir"' EXIT
+          bundle="$test_dir/xlsx.bundle.js"
+          curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js -o "$bundle"
+
+          for test_file in tests/*.js; do
+            if [ "$test_file" = tests/excel-smoke.js ]; then
+              node "$test_file" "$bundle"
+            else
+              node "$test_file"
+            fi
+          done
