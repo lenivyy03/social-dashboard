@@ -1,0 +1,26 @@
+name = "social-dashboard-publisher"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+META_API_VERSION = "v25.0"
+DEFAULT_TIMEZONE = "America/Hermosillo"
+ALLOWED_ORIGIN = "*"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "social-dashboard-publisher"
+database_id = "25abd72d-392a-47fd-a399-6aa6900331e0"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "social-dashboard-media"
+
+# Secrets requeridos (configurar con `npx wrangler secret put <NOMBRE>`, nunca en Git):
+# - API_KEY               Clave secreta compartida con tu Dashboard y el servidor MCP
+# - TOKEN_ENCRYPTION_KEY  Clave larga aleatoria para cifrar tokens de Meta en D1 (AES-GCM)
+# - META_APP_ID           App ID de Meta (para intercambiar tokens a Long-Lived Page Token)
+# - META_APP_SECRET       App Secret de Meta (solo vive en Cloudflare, nunca en el navegador)

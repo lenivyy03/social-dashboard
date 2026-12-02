@@ -45,6 +45,19 @@ const GOALS={
 };
 
 // ── localStorage helpers ──
+const PUBLISHER_TIMEZONE='America/Hermosillo';
+function loadPublisherConfig(){
+  try{
+    const saved=JSON.parse(localStorage.getItem('sd_publisher_cfg')||'null');
+    return {
+      url:typeof saved?.url==='string'?saved.url:'',
+      apiKey:typeof saved?.apiKey==='string'?saved.apiKey:'',
+      defaultTimezone:PUBLISHER_TIMEZONE
+    };
+  }catch{
+    return {url:'',apiKey:'',defaultTimezone:PUBLISHER_TIMEZONE};
+  }
+}
 const LS={
   paid:JSON.parse(localStorage.getItem('sd_paid')||'{}'),         // {postId:true}
   snaps:JSON.parse(localStorage.getItem('sd_snaps')||'{}'),       // {pageId:[{date,fans,igFans?,avgEng}]}
@@ -54,6 +67,11 @@ const LS={
   labDrafts:JSON.parse(localStorage.getItem('sd_lab_drafts')||'{}'),
   outcomes:JSON.parse(localStorage.getItem('sd_outcomes')||'{}'), // {postId:{messages,leads,sales,revenue}}
   metricSupport:JSON.parse(localStorage.getItem('sd_metric_support')||'{}'), // compatibilidad de métricas por página durante 24h
+  publisher:loadPublisherConfig(),
+  savePublisher(config){
+    localStorage.setItem('sd_publisher_cfg',JSON.stringify(config));
+    this.publisher=config;
+  },
   save(){
     localStorage.setItem('sd_paid',JSON.stringify(this.paid));
     localStorage.setItem('sd_snaps',JSON.stringify(this.snaps));
