@@ -1,0 +1,232 @@
+# Social Dashboard — Estado e historial del proyecto
+
+Última actualización: **1 de diciembre de 2026**.
+Base revisada: código y documentación del repositorio hasta el commit `e11786d`.
+
+Este archivo reúne el trabajo implementado, las decisiones que deben conservarse y los
+pendientes conocidos para retomar el proyecto en otro chat, equipo o agente. El resumen
+se basa en los archivos y el historial de Git disponibles; no supone acceso a todas las
+conversaciones anteriores ni a los datos privados del navegador.
+
+## Cómo usar este contexto
+
+1. Leer este archivo para entender el estado y la evolución del producto.
+2. Leer [AGENTS.md](AGENTS.md) antes de modificar código; contiene las reglas detalladas.
+   [CLAUDE.md](CLAUDE.md) conserva el contexto equivalente para Claude Code.
+3. Consultar [README.md](README.md) para ejecutar la aplicación y sus verificaciones.
+4. Al terminar cambios futuros, actualizar aquí la fecha, el comportamiento implementado,
+   las decisiones nuevas, las verificaciones realizadas y los pendientes que cambien.
+   Mantener también las reglas de `AGENTS.md` y `CLAUDE.md` coherentes entre sí.
+
+## Producto y uso real
+
+Social Dashboard v5 es un dashboard de analítica de Facebook e Instagram para Angel
+Ortega, social media manager en Hermosillo, Sonora. Sirve para revisar resultados por
+cliente, comparar publicaciones, preparar reportes y planear contenido con evidencia
+del histórico de cada cuenta.
+
+Clientes de referencia: Botas San Felipe del Río, ALS (Ambientes Laborales Saludables),
+Dra. Laura Quintanar, El Parián, Nissan Gran Auto y Mi Pensión Mi Retiro.
+
+El flujo de trabajo combina consultas a Meta, marcado manual de contenido pagado,
+comparaciones, exportación a Excel y textos que se copian a Codex para pedir análisis
+o mejorar una pieza. El Laboratorio prepara ese contexto; no ejecuta por sí mismo un
+análisis de IA ni publica contenido en las redes.
+
+## Plataforma y archivos
+
+Aplicación estática sin build step: HTML, JavaScript nativo, CSS y gráficas Canvas.
+`index.html` es la entrada y debe conservar ese nombre. Excel usa
+`xlsx-js-style@1.2.0` por CDN. La versión de Graph API configurada en el código revisado
+es `v25.0`; esto describe el repositorio, no verifica cuál sea la versión más reciente.
+
+| Archivo | Responsabilidad |
+| --- | --- |
+| `index.html` | Entrada, estructura, modales y orden de carga de scripts. |
+| `assets/css/styles.css` | Tema y componentes visuales compartidos. |
+| `assets/js/state.js` | Estado global, objetivos y preferencias locales. |
+| `assets/js/utils.js` | Formatos, periodos, ER, percentiles y referencias históricas. |
+| `assets/js/storage.js` | Snapshots, caché IndexedDB e importación/exportación de respaldos. |
+| `assets/js/meta-api.js` | Consultas a Meta, paginación, insights, seguidores y vínculos automáticos. |
+| `assets/js/charts.js` | Gráficas Canvas y controles de orden. |
+| `assets/js/views.js` | Resumen, comparaciones, formatos, análisis y vinculación manual. |
+| `assets/js/reports.js` | Reporte de texto v5 y exportación Excel. |
+| `assets/js/laboratory.js` | Buyer personas, borradores, resultados y maduración de publicaciones. |
+| `assets/js/app.js` | Inicio, navegación, filtros, token y carga de periodos. |
+| `terms.html` / `privacy.html` | Términos y política de privacidad. |
+| `tests/` / `.github/workflows/ci.yml` | Regresiones y verificaciones automáticas. |
+
+Los scripts se cargan como archivos clásicos en el orden definido en `index.html` y
+comparten estado y funciones globales. No introducir requisitos de compilación sin
+una decisión explícita sobre la arquitectura.
+
+## Funcionalidad implementada
+
+### Conexión y carga de publicaciones
+
+- Conexión con un Access Token introducido en el navegador. Los seis permisos necesarios
+  están enumerados en `README.md`, `AGENTS.md` y el modal de conexión.
+- Carga inicial del mes calendario actual y los tres anteriores. Facebook e Instagram
+  arrancan en paralelo y la interfaz puede mostrar datos base antes de completar insights.
+- Lotes iniciales de 50 por red, seguimiento de la paginación dentro del periodo y
+  deduplicación por ID. Los recorridos tienen límites de seguridad; no suponer que una
+  sola respuesta de Meta representa todo el histórico.
+- Selector **Cargar periodo** con 1, 3, 6, 12 o 24 meses adicionales, o recorrido del
+  historial disponible. La ventana ampliada se conserva en la caché vigente.
+- Caché en memoria e IndexedDB durante dos horas. Consultar datos de caché no debe
+  fabricar una observación nueva de métricas por publicación.
+- Detección de compatibilidad de métricas con varias publicaciones de muestra antes
+  de pedir insights en bloques de hasta 50; compatibilidad guardada durante 24 horas.
+- Panel **Diagnóstico de métricas de Meta** en Resumen para revisar qué respondió la API,
+  con pruebas separadas por tipo de contenido cuando corresponda.
+
+### Resumen, comparaciones y análisis
+
+- Filtros de red y mes, totales, evolución temporal y análisis por formato y horario.
+- **Comparar Posts** permite elegir métrica, ordenar y comparar dos meses con sus
+  tablas separadas. **Por fecha** muestra primero lo reciente; Resumen mantiene su
+  línea temporal de antiguo a reciente. Las fechas de publicaciones incluyen el año.
+- Las piezas vinculadas de Facebook e Instagram se pueden combinar. Su marcado de
+  pagado se aplica a las publicaciones originales, no a un ID sintético del grupo.
+- **Comparar Todas** usa hasta 15 publicaciones recientes disponibles por red, aprovecha
+  la caché y consulta cuentas en paralelo cuando hace falta. Muestra seguidores por red,
+  promedio de interacciones, tamaño de muestra y errores parciales.
+- Ese comparador solo llama ER de alcance real al calculado con una métrica de alcance
+  verificable en los insights. Si estima sobre seguidores, usa el total actual de la red
+  de cada publicación y lo indica. No sustituye seguidores de IG por seguidores de FB.
+  Facebook puede usar `fan_count` como respaldo si falta su total de seguidores.
+- En **Análisis** y **Reporte**, las publicaciones orgánicas usan `_reach` como primera
+  base de ER. Si falta, usan el snapshot de seguidores más cercano anterior o del mismo
+  día; IG usa `igFans` y conserva el respaldo histórico de `fans`. Sin base válida se
+  excluyen del ranking. No se puntúan posts antiguos con seguidores actuales.
+- `_reach` puede conservar sustitutos históricos como impresiones o vistas; no asumir
+  que ese campo siempre equivale a personas únicas, aunque algunas etiquetas heredadas
+  digan «alcance real». El score es un percentil dentro de la misma red y formato.
+
+### Seguidores e históricos locales
+
+- Facebook: seguidores ganados por año calendario, consultados en ventanas de hasta
+  89 días; los años anteriores se cargan bajo demanda.
+- Instagram: seguidores ganados únicamente en los últimos 30 días. La interfaz muestra
+  que la ventana es parcial y conserva respuestas con días válidos aunque otros falten.
+- Snapshots locales de seguidores por cuenta y día UTC con
+  `{date, fans, igFans, avgEng}`; compatibilidad con entradas antiguas sin `igFans`.
+  Se conservan hasta 400 entradas por cuenta para la tendencia local.
+- Snapshots por publicación en IndexedDB: una captura por cuenta, publicación y día UTC,
+  actualizada si se vuelve a consultar ese día. Al ampliar el historial solo se registran
+  como observadas las publicaciones consultadas en esa carga.
+
+### Laboratorio de contenido
+
+- Buyer personas por cliente: perfil, problemas, deseos, objeciones, disparadores,
+  tono y acción esperada; edición e importación desde archivo.
+- Borradores con etapa, red, formato, distribución, tema, hook, mensaje, oferta, CTA,
+  notas y datos de campaña cuando la distribución es pagada.
+- Objetivos válidos según red y formato; los que dejan de aplicar se reajustan y se
+  avisa al usuario. Ejemplos: retención para Reel de IG, clics para FB y guardados para IG.
+- Benchmark de la misma red, formato y distribución; Top con valores positivos y aviso
+  cuando menos del 30% de la muestra tiene datos positivos para la métrica elegida.
+- Confianza por tamaño de muestra: menos de 5 comparables, baja; de 5 a 14, media;
+  15 o más, alta. No representa una predicción del algoritmo ni garantiza resultados.
+- Registro manual por publicación de mensajes, prospectos, ventas e ingresos, con filtros.
+- Paquete para Codex con buyer persona, pieza, objetivos, referencias históricas,
+  mejor horario observado y tareas de revisión y medición. Los archivos visuales de
+  referencia se adjuntan por separado.
+- Paso 05 y paquete con maduración observada: ≤24 h, >24 a 72 h, >72 h a 7 días y >7 días.
+  Cada promedio usa la última captura de cada publicación en su ventana; la variación
+  compara la misma publicación en dos ventanas con base mayor a cero. Se informa `n`
+  por métrica y se omiten ceros de alcance/vistas que pueden indicar falta de datos.
+- Las actualizaciones asíncronas del histórico comprueban cuenta y elemento activo
+  antes de escribir en la interfaz para evitar resultados de una vista anterior.
+
+### Reportes, Excel y respaldos
+
+- Reporte de texto **v5** con periodo, seguidores por red, filtros y metodología de ER.
+- Excel real `.xlsx` con cuatro pestañas: **Facebook, Instagram, General y Vinculadas**;
+  estilos, filtros y fechas reales de Excel. El periodo exportado refleja el cargado.
+- Respaldo JSON **v2** de todas las cuentas: pagado, vínculos, rechazos, personas,
+  borradores, resultados de negocio y ambos tipos de snapshots.
+- Importación compatible con v1 y v2 que combina los datos locales; no es un borrado
+  total. Se deduplican vínculos/rechazos y se actualizan marcas de los posts en caché.
+- Los respaldos excluyen tokens, caché de páginas y URLs de paginación de Meta.
+
+## Decisiones que deben conservarse
+
+- **Pagado/orgánico:** marcado manual; no inferir pauta por outliers.
+- **Vinculación FB + IG:** automático solo para el mismo día calendario; con uno o más
+  días de diferencia, sugerir y pedir confirmación manual. Conservar rechazos y `auto`.
+- **Excel:** conservar las cuatro pestañas; CSV no satisface ese requisito.
+- **Diseño:** fondo claro, bordes negros, sin redondeados, sin gradientes ni glassmorphism;
+  acento naranja `#ff3d00`, FB `#1877F2`, IG `#E1306C`. Space Grotesk para títulos y
+  JetBrains Mono para el resto; ambas se cargan desde Google Fonts.
+- **Métricas:** consultar primero el diagnóstico. Antes de cambiar nombres o tratar
+  depreciaciones, verificar documentación oficial vigente en la web. Las fechas y
+  advertencias ya registradas están en `AGENTS.md` y no se han vuelto a validar aquí.
+- **Datos privados:** el token y los datos de clientes permanecen en el navegador o sus
+  respaldos. Nunca incluir tokens reales en código, documentación, pruebas ni Git.
+
+## Historial de trabajo documentado
+
+| Fecha | Trabajo consolidado | Commits de referencia |
+| --- | --- | --- |
+| 9 jun 2026 | Primera versión en Git y entrada renombrada a `index.html` para Pages. | `ef1b3ea`, `cffb411`, `bbbadb0` |
+| 8 jul 2026 | Contexto para Claude Code, tema neobrutalista y mejoras de métricas. | `3aaf005`, `6b8d43e` |
+| 16 jul 2026 | Separación en módulos; Laboratorio y primera base de pruebas. | `5793960` |
+| 17 jul 2026 | Comparativas, caché/carga, exportación, orden interactivo, tablas mensuales separadas y carga de meses anteriores; PR #1 integrada. | `a60bf3f`, `586c4c3`, `2b76f24`, `7e54af2`, `23784cf` |
+| 18 jul 2026 | Seguidores por red, Facebook anual, ventana parcial de IG, snapshots IG, metodología de ER y mejoras del Laboratorio. | `5c58bf0`, `6d4a67e`, `efd969d` |
+| 30 oct 2026 | Términos y privacidad para el dashboard y preparación de sandbox TikTok. | `075edf6`, `0aa5e0a` |
+| 1 dic 2026 | Comparación por fecha, años visibles, selector de rangos históricos y documentación de uso; PR #2 integrada. | `271d133`, `2ffe283`, `3c798be` |
+| 1 dic 2026 | Correcciones de respaldo v2, marcado pagado combinado, comparación de piezas, imágenes fallidas, reporte v5 y paginación inicial. | `04a9e73` |
+| 1 dic 2026 | Resumen de maduración, comparador de cuentas, guardado de observaciones reales y CI. | `660a4ef` |
+| 1 dic 2026 | Corrección de carrera al mostrar snapshots y respaldo `fan_count` en Comparar Todas. | `e11786d` |
+| 1 dic 2026 | Creación de este contexto consolidado y enlaces desde README, AGENTS y CLAUDE. | Commit de incorporación de `CONTEXTO.md`. |
+
+## Verificación y cobertura existente
+
+Hay 13 scripts de regresión ejecutables con Node.js:
+
+| Prueba | Cobertura principal |
+| --- | --- |
+| `tests/smoke.js` | Estructura, carga de scripts y funciones principales. |
+| `tests/chart-order.js` | Orden y fechas en gráficas. |
+| `tests/compare-view.js` | Comparación de publicaciones y meses. |
+| `tests/compare-pages.js` | Comparación de cuentas, caché, seguidores, ER y errores parciales. |
+| `tests/excel-smoke.js` | Cuatro pestañas, estilos, filtros, periodo y fechas. |
+| `tests/load-performance.js` | Carga, paralelismo y reutilización de caché. |
+| `tests/load-older-month.js` | Rangos históricos y publicaciones realmente observadas. |
+| `tests/follower-growth.js` | Facebook anual e Instagram parcial y local. |
+| `tests/snapshot-ig.js` | Compatibilidad de snapshots de seguidores de IG. |
+| `tests/analysis-methodology.js` | ER y percentiles por red/formato. |
+| `tests/laboratory-rules.js` | Objetivos y disponibilidad del benchmark. |
+| `tests/snapshot-maturation.js` | Ventanas, variaciones, muestras y actualizaciones asíncronas. |
+| `tests/bugfixes-regression.js` | Respaldos, piezas combinadas, reportes y paginación. |
+
+`README.md` contiene el comando completo de verificación, incluida la descarga temporal
+de la librería Excel. GitHub Actions revisa sintaxis y ejecuta todos los scripts en push
+a `main` y en pull requests, con Node.js 24. Las pruebas locales simulan las respuestas;
+no demuestran por sí solas que una métrica siga disponible en Meta para cada cuenta.
+
+El 1 de diciembre de 2026, Node.js v26.8.1 validó la sintaxis de los nueve módulos y
+los 13 scripts de prueba. Pasaron las 13 pruebas, incluida la exportación a Excel con
+`xlsx-js-style@1.2.0` descargada a un directorio temporal que se eliminó al terminar.
+Las pruebas usaron respuestas simuladas de Meta.
+
+## Pendientes y límites conocidos
+
+- **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
+  acceso a `act_<id>` y, cuando exista, `effective_object_story_id` del creativo para
+  enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
+- **TikTok:** existen páginas legales para preparación de sandbox; el dashboard revisado
+  no tiene un módulo de conexión, analítica o publicación de TikTok implementado.
+- **Histórico:** no se reconstruyen capturas de 24/72 horas pasadas; la maduración depende
+  de observaciones efectivamente guardadas al consultar métricas.
+- **Disponibilidad de Meta:** permisos, formato y depreciaciones pueden dejar métricas
+  sin datos. Conservar diagnóstico y advertencias; no convertir faltantes en conclusiones.
+- **Persistencia:** los datos están asociados al navegador y origen. Abrir otra instalación
+  no transfiere históricos; usar el respaldo JSON para trasladarlos.
+
+## Repositorio y publicación
+
+Repositorio privado: [lenivyy03/social-dashboard](https://github.com/lenivyy03/social-dashboard).
+La configuración de [GitHub Pages](https://lenivyy03.github.io/social-dashboard/)
+se verificó el 1 de diciembre de 2026. Publica desde la raíz de la rama `main`.

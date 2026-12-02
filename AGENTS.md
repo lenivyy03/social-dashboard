@@ -1,5 +1,13 @@
 # Social Dashboard — Contexto del proyecto
 
+## Contexto acumulado y continuidad
+
+Leer [CONTEXTO.md](CONTEXTO.md) para el estado actual, el historial de mejoras,
+las verificaciones y los pendientes conocidos (actualizado el 1 de diciembre de 2026).
+Al terminar cambios en el proyecto, actualizar ese archivo con lo implementado,
+las decisiones nuevas, las verificaciones realizadas y los pendientes que cambien.
+Mantener las reglas de este archivo y `CLAUDE.md` coherentes entre sí.
+
 Dashboard de analítica para Meta (Facebook + Instagram) construido para Angel Ortega,
 social media manager en Hermosillo. Aplicación estática modular, sin build step, con
 `index.html` como entrada, JavaScript nativo, Canvas y `xlsx-js-style@1.2.0` por CDN.
