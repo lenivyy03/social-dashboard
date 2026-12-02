@@ -8,9 +8,33 @@
 //   PUBLISHER_DEFAULT_TIMEZONE Opcional (default: America/Hermosillo)
 
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+
+function loadDefaultEnvFile(envFilePath = path.join(os.homedir(), '.social-dashboard-publisher.env')) {
+  const loaded = {};
+  try {
+    const raw = readFileSync(envFilePath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      loaded[key] = val;
+    }
+  } catch {
+    // Archivo opcional; si no existe, se usan variables de entorno o config explícita.
+  }
+  return loaded;
+}
 
 const SERVER_INFO = {
   name: 'social-dashboard-publisher',
@@ -148,9 +172,10 @@ export function mimeTypeFromPath(filePath) {
 }
 
 export function createPublisherClient(config = {}) {
-  const baseUrl = String(config.apiUrl || process.env.PUBLISHER_API_URL || '').replace(/\/+$/, '');
-  const apiKey = String(config.apiKey || process.env.PUBLISHER_API_KEY || '');
-  const defaultTimezone = String(config.defaultTimezone || process.env.PUBLISHER_DEFAULT_TIMEZONE || 'America/Hermosillo');
+  const fileEnv = (config.apiUrl && config.apiKey) ? {} : loadDefaultEnvFile(config.envFilePath);
+  const baseUrl = String(config.apiUrl || process.env.PUBLISHER_API_URL || fileEnv.PUBLISHER_API_URL || '').replace(/\/+$/, '');
+  const apiKey = String(config.apiKey || process.env.PUBLISHER_API_KEY || fileEnv.PUBLISHER_API_KEY || '');
+  const defaultTimezone = String(config.defaultTimezone || process.env.PUBLISHER_DEFAULT_TIMEZONE || fileEnv.PUBLISHER_DEFAULT_TIMEZONE || 'America/Hermosillo');
   const fetchImpl = config.fetchImpl || fetch;
   const readFileImpl = config.readFileImpl || fs.readFile;
 
