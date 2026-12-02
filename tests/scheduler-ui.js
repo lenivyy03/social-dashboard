@@ -276,6 +276,10 @@ async function main(){
   assert.equal(posts.length,before);
   assert.equal(dom.part('PostFeedback').textContent,'');
   assert.equal(dom.part('PostFields').disabled,false);
+
+  // Permite localhost/127.0.0.1 para wrangler dev pero rechaza http remoto
+  assert.equal(run("publisherOrigin('http://127.0.0.1:8787/')"),'http://127.0.0.1:8787');
+  assert.throws(()=>run("publisherOrigin('http://worker.example/')"),/HTTPS/);
   console.log('Programador UI OK: respaldo sin credenciales, conexión, archivos, cola, acciones y carreras.');
 }
 

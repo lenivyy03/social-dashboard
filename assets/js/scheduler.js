@@ -113,8 +113,9 @@ function viewProgramador(){
 function publisherOrigin(value){
   let url;
   try{url=new URL(value);}catch{throw new Error('Introduce una URL válida para el Worker.');}
-  if(url.protocol!=='https:'||url.username||url.password||url.pathname!=='/'||url.search||url.hash){
-    throw new Error('Usa la URL base HTTPS del Worker, sin ruta, credenciales ni parámetros.');
+  const isLocal=url.protocol==='http:'&&(url.hostname==='localhost'||url.hostname==='127.0.0.1');
+  if((url.protocol!=='https:'&&!isLocal)||url.username||url.password||url.pathname!=='/'||url.search||url.hash){
+    throw new Error('Usa la URL base HTTPS del Worker (o http://localhost para pruebas locales), sin ruta, credenciales ni parámetros.');
   }
   return url.origin;
 }
@@ -234,7 +235,8 @@ function readPublisherPost(view){
   const mediaUrls=fields.mediaUrls.value.split(/\r?\n/).map(url=>url.trim()).filter(Boolean);
   const files=Array.from(fields.mediaFiles.files);
   const count=mediaUrls.length+files.length;
-  const scheduleMs=Date.parse(`${scheduledAt}-07:00`);
+  const isoDate=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(scheduledAt)?`${scheduledAt}:00`:scheduledAt;
+  const scheduleMs=Date.parse(`${isoDate}-07:00`);
   if(!platforms.length) throw new Error('Selecciona Facebook, Instagram o ambas redes.');
   if(!Number.isFinite(scheduleMs)) throw new Error('Introduce una fecha y hora válidas de Hermosillo.');
   if(mediaType==='text'){
