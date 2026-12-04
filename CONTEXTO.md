@@ -1,6 +1,6 @@
 # Social Dashboard — Estado e historial del proyecto
 
-Última actualización: **2 de diciembre de 2026**.
+Última actualización: **4 de diciembre de 2026**.
 Base revisada: rama `feature/tiktok-analytics-assisted`, con la importación local de
 TikTok Studio y el Programador de Facebook, Instagram y TikTok asistido (Opción B).
 
@@ -189,9 +189,17 @@ una decisión explícita sobre la arquitectura.
   (IA o Dashboard), los destinos, sus estados y errores. Se puede publicar de inmediato,
   aprobar, reintentar, marcar TikTok publicado o cancelar según el estado. La navegación
   descarta respuestas obsoletas y detiene/aborta las subidas pendientes si se dejó el formulario.
-- Se elimina la media asociada en R2 tras publicar en todos los destinos o cancelar.
-  Los enlaces de subida vencen a los 35 días y el bucket cuenta con regla de ciclo de vida
-  de 36 días para limpieza automática de archivos huérfanos.
+- El Worker usa `/video_reels` para los Reels de Facebook y `/videos` para el video
+  regular. Conserva los IDs de Meta y avanza el procesamiento en el cron de cada minuto
+  o con **Publicar ahora**. D1 coordina ambas entradas y conserva la confirmación de
+  `finish` del Reel con las columnas existentes.
+- Se elimina la media de R2 al concluir todos los destinos con éxito o al cancelar
+  antes de que Meta empiece a procesarla. Si se cancela durante el procesamiento,
+  la regla de ciclo de vida de R2 elimina el archivo a los 36 días. Los enlaces
+  firmados vencen a los 35 días y sirven `GET` y `HEAD` con rangos de bytes.
+- El MCP revisa los archivos locales MP4, MOV y M4V. Si el índice está después de los
+  datos de video, intenta moverlo al inicio con ffmpeg sin recodificar. Si la
+  optimización falla, sube el original.
 
 ### Reportes, Excel y respaldos
 
@@ -260,8 +268,8 @@ Hay 17 scripts de regresión ejecutables con Node.js:
 | `tests/laboratory-rules.js` | Objetivos y disponibilidad del benchmark. |
 | `tests/snapshot-maturation.js` | Ventanas, variaciones, muestras y actualizaciones asíncronas. |
 | `tests/bugfixes-regression.js` | Respaldos, piezas combinadas, reportes y paginación. |
-| `tests/scheduler-worker.js` | API del Worker, autenticación, cola, R2 multiparte 300 MB, publicación FB+IG y TikTok asistido. |
-| `tests/scheduler-mcp.js` | Las 7 herramientas del MCP (incluida `mark_tiktok_published`) y contrato con el Worker. |
+| `tests/scheduler-worker.js` | API, R2 multiparte y rangos HTTP, Reel y video FB asíncronos, concurrencia, limpieza junto con IG y TikTok asistido. |
+| `tests/scheduler-mcp.js` | Las 7 herramientas del MCP, contrato con el Worker y optimización faststart con recuperación ante fallas. |
 | `tests/scheduler-ui.js` | Configuración local, exclusión del respaldo, sincronización, subida, cola, barra asistida TikTok, acciones y carreras. |
 | `tests/tiktok-import.js` | Importación CSV/XLSX de TikTok Studio, respaldo v2, filtros, vistas y Excel de 4/5 hojas. |
 
@@ -288,6 +296,12 @@ El 2 de diciembre de 2026, Node.js v26.8.1 validó la sintaxis y pasó los 17 sc
 La prueba de TikTok reabrió el Excel exportado y verificó contenido, estilos numéricos
 y la quinta pestaña condicional. Chrome probó la importación CSV, el subtab y la
 limpieza por cliente con archivos de prueba a 390 y 1366 px.
+
+El 4 de diciembre de 2026, Node.js v26.8.1 validó la sintaxis y pasó los 17 scripts.
+Wrangler local verificó las respuestas HTTP completas y parciales de R2 con `GET`
+y `HEAD`. Un remux H.264/AAC con ffmpeg conservó los hashes de los paquetes y movió
+`moov` al inicio. La reproducción de un Reel publicado mediante el nuevo flujo
+queda pendiente de verificar en Facebook.
 
 ## Pendientes y límites conocidos
 

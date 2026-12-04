@@ -91,12 +91,34 @@ export async function publishToFacebook(account, post, token, env, fetchImpl = f
     return { postId: String(res.id || '') };
   }
 
-  if (post.mediaType === 'video' || post.mediaType === 'reel') {
+  if (post.mediaType === 'reel') {
+    const started = await metaRequest(fetchImpl, `${base}/${account.page_id}/video_reels`, {
+      method: 'POST',
+      body: formBody({ upload_phase: 'start', access_token: token })
+    });
+    if (!started.video_id) throw new Error('Facebook no devolvió ID de Reel.');
+    const postId = String(started.video_id);
+    const version = env?.META_API_VERSION || DEFAULT_API_VERSION;
+    const uploadUrl = new URL(started.upload_url || `https://rupload.facebook.com/video-upload/${version}/${postId}`);
+    if (uploadUrl.origin !== 'https://rupload.facebook.com') {
+      throw new Error('Facebook devolvió una URL de carga de Reel inválida.');
+    }
+    const uploaded = await metaRequest(fetchImpl, uploadUrl.href, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `OAuth ${token}`, file_url: mediaUrls[0] }
+    });
+    if (uploaded.success !== true) throw new Error('Facebook no confirmó la carga del Reel.');
+    return { postId, processing: true };
+  }
+
+  if (post.mediaType === 'video') {
     const res = await metaRequest(fetchImpl, `${base}/${account.page_id}/videos`, {
       method: 'POST',
       body: formBody({ file_url: mediaUrls[0], description: caption, access_token: token })
     });
-    return { postId: String(res.id || '') };
+    if (!res.id) throw new Error('Facebook no devolvió ID de video.');
+    return { postId: String(res.id), processing: true };
   }
 
   if (post.mediaType === 'carousel' && mediaUrls.length > 1) {
@@ -126,6 +148,86 @@ export async function publishToFacebook(account, post, token, env, fetchImpl = f
     body: formBody({ url: mediaUrls[0], caption, published: true, access_token: token })
   });
   return { postId: String(res.post_id || res.id || '') };
+}
+
+function facebookStatusError(status) {
+  const phases = [
+    ['video', status.video_status, status.errors, status.error],
+    ...['uploading_phase', 'processing_phase', 'publishing_phase'].map(name => [
+      name, status[name]?.status, status[name]?.errors, status[name]?.error
+    ])
+  ];
+  for (const [name, phaseStatus, errors, error] of phases) {
+    const issues = Array.isArray(errors) ? [...errors] : [];
+    if (error) issues.push(error);
+    if (name === 'publishing_phase' && status.publishing_phase?.publish_status === 'error') {
+      issues.push('publish_status=error');
+    }
+    if (!['error', 'expired', 'upload_failed'].includes(phaseStatus) && !issues.length) continue;
+    const details = issues.map(error => {
+      if (typeof error === 'string') return error;
+      const message = error?.error_user_msg || error?.error_message || error?.message || error?.description;
+      const code = error?.code ?? error?.error_code;
+      return [message, code != null ? `código ${code}` : null].filter(Boolean).join(' ');
+    }).filter(Boolean).join(', ');
+    return `Facebook reportó un error en ${name} (${phaseStatus || 'sin estado'})${details ? `: ${details}` : '.'}`;
+  }
+  return null;
+}
+
+function completed(status) {
+  return status === 'complete' || status === 'completed';
+}
+
+export async function checkFacebookVideo(account, post, token, env, fetchImpl = fetch) {
+  const base = graphBase(env);
+  const result = await metaRequest(fetchImpl, `${base}/${post.fbPostId}?${formBody({
+    fields: 'status', access_token: token
+  })}`, { method: 'GET' });
+  const status = typeof result.status === 'string' ? { video_status: result.status } : (result.status || {});
+  const error = facebookStatusError(status);
+  if (error) throw new Error(error);
+
+  const upload = status.uploading_phase?.status;
+  const processing = status.processing_phase?.status;
+  const publishing = status.publishing_phase?.status;
+  const publishStatus = status.publishing_phase?.publish_status;
+  const video = status.video_status;
+  if (upload === 'not_started' || upload === 'in_progress' || video === 'uploading') return { ready: false };
+
+  const processingActive = processing === 'in_progress' || processing === 'not_started';
+  if (post.mediaType === 'video') {
+    return { ready: video === 'ready' || (completed(processing) && (!publishing || completed(publishing))) };
+  }
+
+  // Meta also reports video_status "processing" before finish. Use the upload/publish phases
+  // and the persisted finish acknowledgement to distinguish that response from a stale poll.
+  const publishingComplete = publishStatus === 'published' || (completed(publishing) && !publishStatus);
+  const readyAfterFinish = post.fbFinishAcknowledged && video === 'ready' &&
+    !processingActive && publishing !== 'not_started' && publishing !== 'in_progress' &&
+    (!publishStatus || publishStatus === 'published');
+  if (readyAfterFinish || (publishingComplete && !processingActive)) {
+    return { ready: true };
+  }
+  if (post.fbFinishAcknowledged) {
+    return { ready: !publishing && !publishStatus && !video && completed(processing) };
+  }
+  if (publishing === 'in_progress' || publishingComplete) {
+    return { ready: false, finishAcknowledged: true };
+  }
+  if ((completed(upload) || (!upload && video === 'upload_complete')) &&
+    (publishing === 'not_started' || (!publishing && video === 'upload_complete'))) {
+    const finished = await metaRequest(fetchImpl, `${base}/${account.page_id}/video_reels`, {
+      method: 'POST',
+      body: formBody({
+        upload_phase: 'finish', video_id: post.fbPostId, video_state: 'PUBLISHED',
+        description: post.caption || '', access_token: token
+      })
+    });
+    if (finished.success !== true) throw new Error('Facebook no confirmó la finalización del Reel.');
+    return { ready: false, finishAcknowledged: true };
+  }
+  return { ready: false };
 }
 
 function looksLikeVideoUrl(url) {

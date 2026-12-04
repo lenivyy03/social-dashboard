@@ -9,10 +9,14 @@
 
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const runFFmpeg = promisify(execFile);
 
 function loadDefaultEnvFile(envFilePath = path.join(os.homedir(), '.social-dashboard-publisher.env')) {
   const loaded = {};
@@ -145,7 +149,7 @@ export const TOOLS = [
   },
   {
     name: 'publish_post_now',
-    description: 'Dispara de inmediato la publicación (o el siguiente paso de procesamiento de Instagram) de un post existente.',
+    description: 'Dispara de inmediato la publicación o el siguiente paso de procesamiento en Facebook e Instagram.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -184,6 +188,62 @@ export function mimeTypeFromPath(filePath) {
   return map[ext] || 'application/octet-stream';
 }
 
+export function mp4BoxOrder(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let moov = null;
+  let mdat = null;
+  for (let offset = 0; offset < view.byteLength;) {
+    const remaining = view.byteLength - offset;
+    if (remaining < 8) return null;
+    let size = view.getUint32(offset);
+    let headerSize = 8;
+    if (size === 1) {
+      headerSize = 16;
+      if (remaining < headerSize) return null;
+      const largeSize = view.getBigUint64(offset + 8);
+      if (largeSize > BigInt(remaining)) return null;
+      size = Number(largeSize);
+    } else if (size === 0) {
+      size = remaining;
+    }
+    if (size < headerSize || size > remaining) return null;
+    const type = view.getUint32(offset + 4);
+    if (type === 0x6d6f6f76) moov ??= offset;
+    if (type === 0x6d646174) mdat ??= offset;
+    if (moov !== null && mdat !== null) return moov < mdat ? 'faststart' : 'late-moov';
+    offset += size;
+  }
+  return null;
+}
+
+async function optimizeMp4(filePath, originalBytes, execFileImpl) {
+  const extension = path.extname(filePath).toLowerCase();
+  if (!['.mp4', '.mov', '.m4v'].includes(extension) || mp4BoxOrder(originalBytes) !== 'late-moov') {
+    return originalBytes;
+  }
+
+  let tempDir;
+  try {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'publisher-faststart-'));
+    const output = path.join(tempDir, `optimized${extension}`);
+    await execFileImpl('ffmpeg', [
+      '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
+      '-map', '0', '-c', 'copy', '-movflags', '+faststart', '-f', extension === '.mov' ? 'mov' : 'mp4', output
+    ]);
+    const optimized = await fs.readFile(output);
+    if (!optimized.length || mp4BoxOrder(optimized) !== 'faststart') {
+      throw new Error('El remux no colocó moov antes de mdat.');
+    }
+    return optimized;
+  } catch (error) {
+    const reason = error.code === 'ENOENT' ? 'ffmpeg o su salida no está disponible' : 'falló el remux o su validación';
+    console.error(`Faststart: ${reason}. Se subirá el archivo original.`);
+    return originalBytes;
+  } finally {
+    if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
+  }
+}
+
 export function createPublisherClient(config = {}) {
   const fileEnv = (config.apiUrl && config.apiKey) ? {} : loadDefaultEnvFile(config.envFilePath);
   const baseUrl = String(config.apiUrl || process.env.PUBLISHER_API_URL || fileEnv.PUBLISHER_API_URL || '').replace(/\/+$/, '');
@@ -191,6 +251,7 @@ export function createPublisherClient(config = {}) {
   const defaultTimezone = String(config.defaultTimezone || process.env.PUBLISHER_DEFAULT_TIMEZONE || fileEnv.PUBLISHER_DEFAULT_TIMEZONE || 'America/Hermosillo');
   const fetchImpl = config.fetchImpl || fetch;
   const readFileImpl = config.readFileImpl || fs.readFile;
+  const execFileImpl = config.execFileImpl || runFFmpeg;
 
   function ensureConfig() {
     if (!baseUrl) throw new Error('Falta PUBLISHER_API_URL (URL de tu Cloudflare Worker).');
@@ -219,12 +280,12 @@ export function createPublisherClient(config = {}) {
   async function uploadLocalFile(filePath) {
     ensureConfig();
     const resolved = path.resolve(filePath);
-    const bytes = await readFileImpl(resolved);
     const contentType = mimeTypeFromPath(resolved);
     const filename = path.basename(resolved);
     if (!/^(image|video)\//i.test(contentType)) {
       throw new Error(`Extensión no soportada para publicación: ${filename}. Usa jpg, png, webp, mp4 o mov.`);
     }
+    const bytes = await optimizeMp4(resolved, await readFileImpl(resolved), execFileImpl);
     if (bytes.byteLength <= singleUploadLimit) {
       return request('/api/media', {
         method: 'POST',

@@ -3,13 +3,27 @@
 import { decryptSecret } from './crypto.js';
 import {
   publishToFacebook,
+  checkFacebookVideo,
   createInstagramContainer,
   checkAndPublishInstagramContainer
 } from './meta.js';
 
 export const VALID_PLATFORMS = ['fb', 'ig', 'tt'];
 export const VALID_MEDIA_TYPES = ['text', 'image', 'carousel', 'video', 'reel'];
-export const MAX_IG_POLL_ATTEMPTS = 20;
+const MAX_META_POLL_ATTEMPTS = 20;
+const POLL_LEASE_PREFIX = 'lease:';
+const POLL_LEASE_MS = 5 * 60_000;
+// While Facebook is processing, fb_error records a successful finish without a schema change.
+const FB_FINISH_ACKNOWLEDGED = 'reel_finish_acknowledged:';
+
+export function isMetaActive(status) {
+  return status === 'pending' || status === 'processing';
+}
+
+export function hasActivePollLease(row) {
+  return row.last_attempt_at?.startsWith(POLL_LEASE_PREFIX) &&
+    Date.parse(row.last_attempt_at.slice(POLL_LEASE_PREFIX.length, POLL_LEASE_PREFIX.length + 24)) > Date.now();
+}
 
 export function normalizeScheduledAt(input, timezone = 'America/Hermosillo') {
   const raw = String(input || '').trim();
@@ -146,7 +160,7 @@ export function hydratePostRow(row) {
     status: row.status,
     fbStatus: row.fb_status,
     fbPostId: row.fb_post_id || null,
-    fbError: row.fb_error || null,
+    fbError: row.fb_error?.startsWith(FB_FINISH_ACKNOWLEDGED) ? null : (row.fb_error || null),
     igStatus: row.ig_status,
     igContainerId: row.ig_container_id || null,
     igMediaId: row.ig_media_id || null,
@@ -155,7 +169,7 @@ export function hydratePostRow(row) {
     ttPostUrl: row.tt_post_url || null,
     ttPublishedAt: row.tt_published_at || null,
     attempts: Number(row.attempts) || 0,
-    lastAttemptAt: row.last_attempt_at || null,
+    lastAttemptAt: row.last_attempt_at?.startsWith(POLL_LEASE_PREFIX) ? null : (row.last_attempt_at || null),
     publishedAt: row.published_at || null,
     createdBy: row.created_by || 'ai',
     createdAt: row.created_at,
@@ -166,7 +180,7 @@ export function hydratePostRow(row) {
 export function computeOverallStatus(fbStatus, igStatus, ttStatus = 'skipped') {
   const active = [fbStatus, igStatus, ttStatus].filter(s => s && s !== 'skipped');
   if (!active.length) return 'failed';
-  if (active.some(s => s === 'pending' || s === 'processing')) return 'processing';
+  if (active.some(isMetaActive)) return 'processing';
   if (active.some(s => s === 'ready')) return 'awaiting_manual';
   if (active.every(s => s === 'published')) return 'published';
   if (active.some(s => s === 'published')) return 'partial';
@@ -183,49 +197,51 @@ export async function cleanupMediaKeys(env, r2Keys = []) {
  * Diseñado para mantenerse en ~1-3 ms de CPU (compatible con Cloudflare Workers Free).
  */
 export async function processPost(row, env, options = {}) {
+  if (!row || ['published', 'cancelled'].includes(row.status) || hasActivePollLease(row)) {
+    return hydratePostRow(row);
+  }
+  // Claim the row before contacting Meta. Cron and publish-now can run in different isolates.
+  const lease = `${POLL_LEASE_PREFIX}${new Date(Date.now() + POLL_LEASE_MS).toISOString()}:${crypto.randomUUID()}`;
+  const claimed = await env.DB.prepare(
+    `UPDATE scheduled_posts SET last_attempt_at = ?
+     WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
+  ).bind(lease, row.id, row.last_attempt_at || null, row.updated_at).run();
+  if (!claimed.meta.changes) {
+    return hydratePostRow(await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(row.id).first());
+  }
+  try {
+    return await processClaimedPost(row, env, options, lease);
+  } catch (error) {
+    await env.DB.prepare(
+      'UPDATE scheduled_posts SET last_attempt_at = ? WHERE id = ? AND last_attempt_at = ?'
+    ).bind((options.now || new Date()).toISOString(), row.id, lease).run();
+    throw error;
+  }
+}
+
+async function processClaimedPost(row, env, options, lease) {
   const fetchImpl = options.fetchImpl || fetch;
   const nowIso = (options.now || new Date()).toISOString();
   const post = hydratePostRow(row);
-  if (!post || post.status === 'published' || post.status === 'cancelled') return post;
 
-  const needsMeta = post.fbStatus === 'pending' || post.igStatus === 'pending' || post.igStatus === 'processing';
+  const needsMeta = isMetaActive(post.fbStatus) || isMetaActive(post.igStatus);
   const account = needsMeta
     ? await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(post.pageId).first()
     : null;
-  if (needsMeta && !account) {
-    const err = 'La cuenta asociada ya no está conectada en el Worker.';
-    await env.DB.prepare(
-      `UPDATE scheduled_posts
-       SET status = 'failed',
-           fb_status = CASE WHEN fb_status IN ('pending','processing') THEN 'failed' ELSE fb_status END,
-           fb_error = CASE WHEN fb_status IN ('pending','processing') THEN ? ELSE fb_error END,
-           ig_status = CASE WHEN ig_status IN ('pending','processing') THEN 'failed' ELSE ig_status END,
-           ig_error = CASE WHEN ig_status IN ('pending','processing') THEN ? ELSE ig_error END,
-           attempts = attempts + 1, last_attempt_at = ?, updated_at = ?
-       WHERE id = ?`
-    ).bind(err, err, nowIso, nowIso, post.id).run();
-    return hydratePostRow(await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(post.id).first());
-  }
-
   let token = null;
+  let accountError = null;
   if (needsMeta) {
     try {
+      if (!account) throw new Error('La cuenta asociada ya no está conectada en el Worker.');
       token = await decryptSecret(account.encrypted_token, account.token_iv, env.TOKEN_ENCRYPTION_KEY);
-    } catch (e) {
-      const err = `No se pudo descifrar el token de la cuenta: ${e.message}`;
-      await env.DB.prepare(
-        `UPDATE scheduled_posts
-         SET status = 'failed', fb_error = COALESCE(fb_error, ?), ig_error = COALESCE(ig_error, ?),
-             attempts = attempts + 1, last_attempt_at = ?, updated_at = ?
-         WHERE id = ?`
-      ).bind(err, err, nowIso, nowIso, post.id).run();
-      return hydratePostRow(await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(post.id).first());
+    } catch (error) {
+      accountError = error;
     }
   }
 
   let fbStatus = post.fbStatus;
   let fbPostId = post.fbPostId;
-  let fbError = post.fbError;
+  let fbError = row.fb_error || null;
   let igStatus = post.igStatus;
   let igContainerId = post.igContainerId;
   let igChildIds = row.ig_child_ids || null;
@@ -235,21 +251,42 @@ export async function processPost(row, env, options = {}) {
   const attempts = post.attempts + 1;
 
   // 1) Facebook
-  if (fbStatus === 'pending') {
+  if (isMetaActive(fbStatus)) {
     try {
-      const fbRes = await publishToFacebook(account, post, token, env, fetchImpl);
-      fbStatus = 'published';
-      fbPostId = fbRes.postId || null;
-      fbError = null;
+      if (accountError) throw accountError;
+      if (fbStatus === 'pending') {
+        const started = await publishToFacebook(account, post, token, env, fetchImpl);
+        fbStatus = started.processing ? 'processing' : 'published';
+        fbPostId = started.postId || null;
+        fbError = null;
+      } else {
+        if (!fbPostId) throw new Error('Falta fb_post_id para completar la publicación.');
+        const fbFinishAcknowledged = Boolean(fbError?.startsWith(FB_FINISH_ACKNOWLEDGED));
+        const phaseStartedAt = fbFinishAcknowledged ? Number(fbError.slice(FB_FINISH_ACKNOWLEDGED.length)) : 1;
+        const checked = await checkFacebookVideo(account, { ...post, fbFinishAcknowledged }, token, env, fetchImpl);
+        if (checked.ready) {
+          fbStatus = 'published';
+          fbError = null;
+        } else if (checked.finishAcknowledged) {
+          fbError = `${FB_FINISH_ACKNOWLEDGED}${attempts}`;
+        } else if (attempts - phaseStartedAt >= MAX_META_POLL_ATTEMPTS) {
+          throw new Error(`Tiempo de espera agotado (${MAX_META_POLL_ATTEMPTS} consultas) esperando procesamiento en Facebook.`);
+        }
+      }
     } catch (e) {
       fbStatus = 'failed';
       fbError = e.message || String(e);
+      if (token) {
+        fbError = fbError.replaceAll(token, '[oculto]').replaceAll(encodeURIComponent(token), '[oculto]');
+      }
+      for (const url of post.mediaUrls) fbError = fbError.replaceAll(url, '[URL del archivo]');
     }
   }
 
   // 2) Instagram (máquina de estados de 2 pasos)
   if (igStatus === 'pending') {
     try {
+      if (accountError) throw accountError;
       const created = await createInstagramContainer(account, post, token, env, fetchImpl);
       igContainerId = created.containerId;
       igChildIds = created.childIds?.length ? JSON.stringify(created.childIds) : null;
@@ -272,16 +309,16 @@ export async function processPost(row, env, options = {}) {
     if (!igContainerId) {
       igStatus = 'failed';
       igError = 'Falta ig_container_id para completar la publicación.';
-    } else if (attempts > MAX_IG_POLL_ATTEMPTS) {
-      igStatus = 'failed';
-      igError = `Tiempo de espera agotado (${MAX_IG_POLL_ATTEMPTS} intentos) esperando procesamiento en Instagram.`;
     } else {
       try {
+        if (accountError) throw accountError;
         const checked = await checkAndPublishInstagramContainer(account, igContainerId, token, env, fetchImpl);
         if (checked.ready) {
           igStatus = 'published';
           igMediaId = checked.mediaId || null;
           igError = null;
+        } else if (attempts - 1 >= MAX_META_POLL_ATTEMPTS) {
+          throw new Error(`Tiempo de espera agotado (${MAX_META_POLL_ATTEMPTS} consultas) esperando procesamiento en Instagram.`);
         }
       } catch (e) {
         igStatus = 'failed';
@@ -298,21 +335,21 @@ export async function processPost(row, env, options = {}) {
   const nextStatus = computeOverallStatus(fbStatus, igStatus, ttStatus);
   const publishedAt = nextStatus === 'published' ? nowIso : post.publishedAt;
 
-  await env.DB.prepare(
+  const saved = await env.DB.prepare(
     `UPDATE scheduled_posts
      SET status = ?, fb_status = ?, fb_post_id = ?, fb_error = ?,
          ig_status = ?, ig_container_id = ?, ig_child_ids = ?, ig_media_id = ?, ig_error = ?,
          tt_status = ?,
          attempts = ?, last_attempt_at = ?, published_at = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND last_attempt_at = ?`
   ).bind(
     nextStatus, fbStatus, fbPostId, fbError,
     igStatus, igContainerId, igChildIds, igMediaId, igError,
     ttStatus,
-    attempts, nowIso, publishedAt, nowIso, post.id
+    attempts, nowIso, publishedAt, nowIso, post.id, lease
   ).run();
 
-  if (nextStatus === 'published' && post.r2Keys.length) {
+  if (saved.meta.changes && nextStatus === 'published' && post.r2Keys.length) {
     await cleanupMediaKeys(env, post.r2Keys);
   }
 
@@ -321,7 +358,7 @@ export async function processPost(row, env, options = {}) {
 
 /**
  * Ejecuta un ciclo del Cron: busca publicaciones aprobadas cuya hora ya llegó
- * o que siguen esperando procesamiento de video/Reel en Instagram.
+ * o que siguen esperando procesamiento en Meta.
  */
 export async function runScheduledCycle(env, options = {}) {
   const now = options.now || new Date();

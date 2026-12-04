@@ -9,6 +9,8 @@ import {
   runScheduledCycle,
   cleanupMediaKeys,
   computeOverallStatus,
+  hasActivePollLease,
+  isMetaActive,
   normalizePlatforms,
   normalizeMediaType,
   normalizeScheduledAt
@@ -28,8 +30,8 @@ function corsHeaders(env, request) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Filename',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range, X-Filename',
     'Access-Control-Max-Age': '86400'
   };
 }
@@ -68,27 +70,53 @@ function extensionForMime(mime = '') {
   return map[mime.toLowerCase()] || '';
 }
 
+function parseMediaRange(value, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(String(value || '').trim());
+  if (!match || (!match[1] && !match[2]) || size === 0) return null;
+  const [, first, last] = match;
+  const start = first ? Number(first) : Math.max(0, size - Number(last));
+  const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  return start <= end ? { offset: start, length: end - start + 1 } : null;
+}
+
 async function handleMediaServe(request, env, key) {
   const url = new URL(request.url);
   const exp = url.searchParams.get('exp');
   const sig = url.searchParams.get('sig');
   const secret = env.TOKEN_ENCRYPTION_KEY || env.API_KEY;
   const valid = await verifyMediaSignature(key, exp, sig, secret);
-  if (!valid) return new Response('Enlace expirado o inválido.', { status: 403 });
+  const headOnly = request.method === 'HEAD';
+  if (!valid) return new Response(headOnly ? null : 'Enlace expirado o inválido.', { status: 403 });
 
-  const object = await env.MEDIA_BUCKET.get(key);
-  if (!object) return new Response('Archivo no encontrado.', { status: 404 });
+  const rangeHeader = request.headers.get('Range');
+  const bucket = env.MEDIA_BUCKET;
+  const object = headOnly || rangeHeader !== null ? await bucket.head(key) : await bucket.get(key);
+  if (!object) return new Response(headOnly ? null : 'Archivo no encontrado.', { status: 404 });
 
   const headers = new Headers();
   headers.set('Content-Type', object.httpMetadata?.contentType || 'application/octet-stream');
-  if (Number.isFinite(object.size)) headers.set('Content-Length', String(object.size));
+  headers.set('Accept-Ranges', 'bytes');
   headers.set('Cache-Control', 'private, max-age=3600');
   if (url.searchParams.get('download') === '1') {
     const baseName = sanitizeFilename(key.split('/').pop() || 'archivo');
     headers.set('Content-Disposition', `attachment; filename="${baseName}"`);
   }
-  if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
-  return new Response(object.body, { status: 200, headers });
+  if (rangeHeader === null) {
+    headers.set('Content-Length', String(object.size));
+    return new Response(headOnly ? null : object.body, { status: 200, headers });
+  }
+
+  const range = parseMediaRange(rangeHeader, object.size);
+  if (!range) {
+    headers.set('Content-Range', `bytes */${object.size}`);
+    headers.set('Content-Length', '0');
+    return new Response(null, { status: 416, headers });
+  }
+  const partial = headOnly ? null : await bucket.get(key, { range });
+  if (!headOnly && !partial) return new Response('Archivo no encontrado.', { status: 404 });
+  headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`);
+  headers.set('Content-Length', String(range.length));
+  return new Response(partial?.body ?? null, { status: 206, headers });
 }
 
 async function handleMultipartStart(request, env) {
@@ -321,6 +349,9 @@ async function handleUpdatePost(request, env, postId) {
   if (existing.status === 'published') {
     return json({ error: 'No se puede modificar una publicación ya publicada.' }, 409, env, request);
   }
+  if (hasActivePollLease(existing) || existing.fb_status === 'processing' || existing.ig_status === 'processing') {
+    return json({ error: 'Espera a que termine el procesamiento de Meta antes de editar la publicación.' }, 409, env, request);
+  }
   const account = await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(existing.page_id).first();
   const current = hydratePostRow(existing);
   const body = await request.json();
@@ -350,6 +381,7 @@ async function handleUpdatePost(request, env, postId) {
 
   let nextStatus = body.status || (nextApproved ? 'scheduled' : 'draft');
   let fbStatus = current.fbStatus;
+  let fbPostId = current.fbPostId;
   let igStatus = current.igStatus;
   let ttStatus = current.ttStatus || 'skipped';
   let fbError = current.fbError;
@@ -361,7 +393,6 @@ async function handleUpdatePost(request, env, postId) {
     fbStatus = nextPlatforms.includes('fb') ? (current.fbStatus === 'published' ? 'published' : 'pending') : 'skipped';
     igStatus = nextPlatforms.includes('ig') ? (current.igStatus === 'published' ? 'published' : 'pending') : 'skipped';
     ttStatus = nextPlatforms.includes('tt') ? (current.ttStatus === 'published' ? 'published' : 'pending') : 'skipped';
-    if (fbStatus === 'pending') fbError = null;
     if (igStatus === 'pending') { igError = null; igContainerId = null; }
     attempts = 0;
   } else {
@@ -372,21 +403,23 @@ async function handleUpdatePost(request, env, postId) {
     if (!nextPlatforms.includes('tt')) ttStatus = 'skipped';
     else if (ttStatus === 'skipped') ttStatus = 'pending';
   }
+  if (fbStatus === 'pending') { fbError = null; fbPostId = null; }
 
   const nowIso = new Date().toISOString();
-  await env.DB.prepare(
+  const saved = await env.DB.prepare(
     `UPDATE scheduled_posts
      SET platforms = ?, media_type = ?, caption = ?, media_urls = ?, r2_keys = ?,
          scheduled_at = ?, timezone = ?, auto_publish = ?, approved = ?, status = ?,
-         fb_status = ?, fb_error = ?, ig_status = ?, ig_container_id = ?, ig_error = ?,
+         fb_status = ?, fb_post_id = ?, fb_error = ?, ig_status = ?, ig_container_id = ?, ig_error = ?,
          tt_status = ?, attempts = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
   ).bind(
     JSON.stringify(nextPlatforms), nextMediaType, nextCaption, JSON.stringify(nextMediaUrls),
     JSON.stringify(nextR2Keys), nextScheduledAt, nextTimezone, nextAutoPublish ? 1 : 0,
-    nextApproved ? 1 : 0, nextStatus, fbStatus, fbError, igStatus, igContainerId, igError,
-    ttStatus, attempts, nowIso, postId
+    nextApproved ? 1 : 0, nextStatus, fbStatus, fbPostId, fbError, igStatus, igContainerId, igError,
+    ttStatus, attempts, nowIso, postId, existing.last_attempt_at, existing.updated_at
   ).run();
+  if (!saved.meta.changes) return postChanged(env, request);
 
   const updated = await env.DB.prepare(
     `SELECT p.*, a.page_name, a.ig_username
@@ -396,24 +429,36 @@ async function handleUpdatePost(request, env, postId) {
   return json({ post: hydratePostRow(updated) }, 200, env, request);
 }
 
+function postChanged(env, request) {
+  return json({ error: 'La publicación se está actualizando. Vuelve a intentarlo.' }, 409, env, request);
+}
+
 async function handleDeletePost(request, env, postId) {
   const existing = await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(postId).first();
   if (!existing) return json({ error: 'Publicación no encontrada.' }, 404, env, request);
   const current = hydratePostRow(existing);
   const hard = new URL(request.url).searchParams.get('hard') === '1';
+  if (hasActivePollLease(existing)) return postChanged(env, request);
 
+  let saved;
   if (hard) {
-    await env.DB.prepare('DELETE FROM scheduled_posts WHERE id = ?').bind(postId).run();
+    saved = await env.DB.prepare('DELETE FROM scheduled_posts WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?')
+      .bind(postId, existing.last_attempt_at, existing.updated_at).run();
   } else {
     if (current.status === 'published') {
       return json({ error: 'La publicación ya se publicó; usa ?hard=1 para quitarla del historial.' }, 409, env, request);
     }
     const nowIso = new Date().toISOString();
-    await env.DB.prepare(
-      `UPDATE scheduled_posts SET status = 'cancelled', updated_at = ? WHERE id = ?`
-    ).bind(nowIso, postId).run();
+    saved = await env.DB.prepare(
+      `UPDATE scheduled_posts SET status = 'cancelled', updated_at = ?
+       WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
+    ).bind(nowIso, postId, existing.last_attempt_at, existing.updated_at).run();
   }
-  if (current.r2Keys.length) await cleanupMediaKeys(env, current.r2Keys);
+  if (!saved.meta.changes) return postChanged(env, request);
+  // Cancel future work immediately, but leave media already in Meta's hands to R2 lifecycle expiry.
+  if (current.fbStatus !== 'processing' && current.igStatus !== 'processing') {
+    await cleanupMediaKeys(env, current.r2Keys);
+  }
   return json({ ok: true, id: postId, deleted: hard, status: hard ? 'deleted' : 'cancelled' }, 200, env, request);
 }
 
@@ -529,23 +574,25 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
       if (current.status === 'cancelled') {
         return json({ error: 'No se puede completar una publicación cancelada.' }, 409, env, request);
       }
+      if (hasActivePollLease(existing)) return postChanged(env, request);
       const body = await request.json().catch(() => ({}));
       const postUrl = body?.postUrl ? String(body.postUrl).trim() : current.ttPostUrl;
       if (postUrl && !/^https:\/\/.+/i.test(postUrl)) {
         return json({ error: 'postUrl debe ser un enlace HTTPS válido.' }, 400, env, request);
       }
       const nowIso = new Date().toISOString();
-      const hasPendingMeta = current.fbStatus === 'pending' || current.igStatus === 'pending';
+      const hasPendingMeta = isMetaActive(current.fbStatus) || isMetaActive(current.igStatus);
       const nextStatus = (['draft', 'scheduled'].includes(current.status) && hasPendingMeta)
         ? current.status
         : computeOverallStatus(current.fbStatus, current.igStatus, 'published');
       const publishedAt = nextStatus === 'published' ? (current.publishedAt || nowIso) : current.publishedAt;
-      await env.DB.prepare(
+      const saved = await env.DB.prepare(
         `UPDATE scheduled_posts
          SET status = ?, tt_status = 'published', tt_post_url = ?, tt_published_at = ?,
              published_at = ?, updated_at = ?
-         WHERE id = ?`
-      ).bind(nextStatus, postUrl || null, nowIso, publishedAt, nowIso, postId).run();
+         WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
+      ).bind(nextStatus, postUrl || null, nowIso, publishedAt, nowIso, postId, existing.last_attempt_at, existing.updated_at).run();
+      if (!saved.meta.changes) return postChanged(env, request);
       if (nextStatus === 'published' && current.r2Keys.length) {
         await cleanupMediaKeys(env, current.r2Keys);
       }
@@ -563,20 +610,27 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
       const existing = await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(postId).first();
       if (!existing) return json({ error: 'Publicación no encontrada.' }, 404, env, request);
       if (existing.status === 'published') return json({ post: hydratePostRow(existing) }, 200, env, request);
+      if (existing.status === 'processing' || hasActivePollLease(existing)) {
+        const post = await processPost(existing, env, { fetchImpl });
+        return json({ post }, 200, env, request);
+      }
       const nowIso = new Date().toISOString();
-      await env.DB.prepare(
+      const saved = await env.DB.prepare(
         `UPDATE scheduled_posts
          SET approved = 1,
              status = CASE WHEN status IN ('draft','failed','partial','cancelled') THEN 'scheduled' ELSE status END,
+             fb_post_id = CASE WHEN fb_status = 'failed' THEN NULL ELSE fb_post_id END,
              fb_status = CASE WHEN fb_status = 'failed' THEN 'pending' ELSE fb_status END,
              fb_error = CASE WHEN fb_status = 'failed' THEN NULL ELSE fb_error END,
              ig_status = CASE WHEN ig_status = 'failed' THEN 'pending' ELSE ig_status END,
              ig_container_id = CASE WHEN ig_status = 'failed' THEN NULL ELSE ig_container_id END,
              ig_error = CASE WHEN ig_status = 'failed' THEN NULL ELSE ig_error END,
-             attempts = CASE WHEN status IN ('failed','partial','cancelled') THEN 0 ELSE attempts END,
+             attempts = CASE WHEN fb_status = 'failed' OR ig_status = 'failed'
+                                  OR status IN ('failed','partial') THEN 0 ELSE attempts END,
              updated_at = ?
-         WHERE id = ?`
-      ).bind(nowIso, postId).run();
+         WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
+      ).bind(nowIso, postId, existing.last_attempt_at, existing.updated_at).run();
+      if (!saved.meta.changes) return postChanged(env, request);
       const refreshed = await env.DB.prepare('SELECT * FROM scheduled_posts WHERE id = ?').bind(postId).first();
       const post = await processPost(refreshed, env, { fetchImpl });
       return json({ post }, 200, env, request);
