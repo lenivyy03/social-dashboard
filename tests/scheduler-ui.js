@@ -287,9 +287,14 @@ async function main(){
     pageId:'page-b',platforms:['fb','tt'],fbStatus:'published',igStatus:'skipped',ttStatus:'ready',
     mediaUrls:['https://worker.example/media/uploads%2Freel.mp4?exp=999&sig=abc']
   }));
+  posts.push(preparePost('tt-meta-fail','awaiting_manual',{
+    pageId:'page-b',platforms:['fb','tt'],fbStatus:'failed',fbError:'Error de Facebook',igStatus:'skipped',ttStatus:'ready',
+    mediaUrls:['https://worker.example/media/uploads%2Freel2.mp4?exp=999&sig=def']
+  }));
   dom.part('Reload').emit('click');
   await tick();
   assert.match(dom.part('Queue').innerHTML,/Entrega asistida para TikTok/);
+  assert.match(dom.part('Queue').innerHTML,/Listo para TikTok · Error en Meta/);
   assert.match(dom.part('Queue').innerHTML,/download=1/);
   assert.match(dom.part('Queue').innerHTML,/tiktok\.com\/tiktokstudio\/upload/);
   await action('tt-ready','tiktok-done');

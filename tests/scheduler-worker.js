@@ -89,6 +89,31 @@ function createMockR2() {
   const indexMod = await import(pathToFileURL(path.join(workerDir, 'index.js')).href);
   const metaMod = await import(pathToFileURL(path.join(workerDir, 'meta.js')).href);
 
+  // meta.js usa redirect: 'error' para rupload.facebook.com; Cloudflare Workers lo requiere habilitado en wrangler.toml.
+  const wranglerConfig = readFileSync(path.join(__dirname, '../publisher/worker/wrangler.toml'), 'utf8');
+  const compatDateMatch = wranglerConfig.match(/compatibility_date\s*=\s*"(\d{4}-\d{2}-\d{2})"/);
+  const hasRedirectErrorFlag = /compatibility_flags\s*=\s*\[[^\]]*"fetch_redirect_error"/.test(wranglerConfig);
+  assert.ok(
+    hasRedirectErrorFlag || (compatDateMatch && compatDateMatch[1] >= '2026-12-22'),
+    'wrangler.toml debe habilitar fetch_redirect_error o compatibility_date >= 2026-12-22 para redirect: "error"'
+  );
+
+  // Las páginas para Meta son públicas y no dependen de credenciales ni bindings.
+  for (const [route, title] of Object.entries({
+    '/privacy': 'Política de privacidad',
+    '/data-deletion': 'Eliminación de datos'
+  })) {
+    const url = `https://publisher.example${route}`;
+    const page = await indexMod.handleRequest(new Request(url), {});
+    const head = await indexMod.handleRequest(new Request(url, { method: 'HEAD' }), {});
+    assert.equal(page.status, 200);
+    assert.equal(head.status, 200);
+    assert.equal(page.headers.get('Content-Type'), 'text/html; charset=utf-8');
+    assert.equal(head.headers.get('Content-Type'), page.headers.get('Content-Type'));
+    assert.match(await page.text(), new RegExp(`^<!DOCTYPE html>[\\s\\S]*<h1>${title}</h1>`));
+    assert.equal(await head.text(), '');
+  }
+
   // 1) Cifrado AES-GCM y firma HMAC
   const secret = 'super-clave-de-prueba-32-caracteres!';
   const enc = await cryptoMod.encryptSecret('EAA_SECRET_TOKEN_123', secret);

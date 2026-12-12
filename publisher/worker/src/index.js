@@ -2,6 +2,7 @@
 
 import { encryptSecret, signMediaKey, verifyMediaSignature, timingSafeEqual } from './crypto.js';
 import { exchangeForLongLivedPageTokens } from './meta.js';
+import { legalPages } from './legal-pages.js';
 import {
   validatePostPayload,
   hydratePostRow,
@@ -468,6 +469,12 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
 
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders(env, request) });
+  }
+
+  if ((request.method === 'GET' || request.method === 'HEAD') && legalPages.has(pathname)) {
+    return new Response(request.method === 'HEAD' ? null : legalPages.get(pathname), {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' }
+    });
   }
 
   if (pathname === '/health' && request.method === 'GET') {

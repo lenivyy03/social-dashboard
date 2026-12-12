@@ -1,6 +1,7 @@
 name = "social-dashboard-publisher"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
+compatibility_flags = ["fetch_redirect_error"]
 
 [vars]
 META_API_VERSION = "v25.0"

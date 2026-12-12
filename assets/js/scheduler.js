@@ -380,6 +380,14 @@ function renderTikTokAssistBar(post,view){
 
 function publisherStatusLabel(status){return Object.hasOwn(PUBLISHER_STATES,status)?PUBLISHER_STATES[status]:status;}
 
+function publisherPostStatusBadge(post){
+  const base=publisherStatusLabel(post.status);
+  if(post.status==='awaiting_manual'&&(post.fbStatus==='failed'||post.igStatus==='failed')){
+    return `${base} · Error en Meta`;
+  }
+  return base;
+}
+
 function renderPublisherPost(post,view){
   const scheduled=new Date(post.scheduledAt);
   const date=Number.isFinite(scheduled.getTime())?publisherDateFormatter.format(scheduled):'Fecha sin confirmar';
@@ -396,7 +404,7 @@ function renderPublisherPost(post,view){
     `<button class="ctrl-btn" type="button" data-publisher-action="${action}" data-post-id="${esc(post.id)}" ${view.busy?'disabled':''}>${label}</button>`
   ).join('');
   return `<article class="publisher-post">
-    <div class="publisher-post-header"><h3>${esc(date)}</h3><span class="publisher-status">${esc(publisherStatusLabel(post.status))}</span></div>
+    <div class="publisher-post-header"><h3>${esc(date)}</h3><span class="publisher-status">${esc(publisherPostStatusBadge(post))}</span></div>
     <p class="publisher-note">${esc(format)} · ${origin}</p>
     ${post.caption?`<p class="publisher-caption">${esc(post.caption)}</p>`:''}
     <dl class="publisher-post-networks">${networks}</dl>

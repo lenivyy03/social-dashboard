@@ -1,6 +1,6 @@
 # Social Dashboard — Estado e historial del proyecto
 
-Última actualización: **4 de diciembre de 2026**.
+Última actualización: **12 de diciembre de 2026**.
 Base revisada: rama `feature/tiktok-analytics-assisted`, con la importación local de
 TikTok Studio y el Programador de Facebook, Instagram y TikTok asistido (Opción B).
 
@@ -197,6 +197,11 @@ una decisión explícita sobre la arquitectura.
   antes de que Meta empiece a procesarla. Si se cancela durante el procesamiento,
   la regla de ciclo de vida de R2 elimina el archivo a los 36 días. Los enlaces
   firmados vencen a los 35 días y sirven `GET` y `HEAD` con rangos de bytes.
+- Para Meta Developers, el Worker sirve [Política de privacidad](https://social-dashboard-publisher.angelortega1170.workers.dev/privacy)
+  e [Instrucciones de eliminación de datos](https://social-dashboard-publisher.angelortega1170.workers.dev/data-deletion).
+  Ambas rutas aceptan `GET` y `HEAD` sin credenciales. La eliminación se solicita por
+  correo. El Programador permite cancelar pendientes y la API administrativa permite
+  desconectar la página. El ícono para Meta está en `publisher/app-icon-1024.png`.
 - El MCP revisa los archivos locales MP4, MOV y M4V. Si el índice está después de los
   datos de video, intenta moverlo al inicio con ffmpeg sin recodificar. Si la
   optimización falla, sube el original.
@@ -302,6 +307,21 @@ Wrangler local verificó las respuestas HTTP completas y parciales de R2 con `GE
 y `HEAD`. Un remux H.264/AAC con ffmpeg conservó los hashes de los paquetes y movió
 `moov` al inicio. La reproducción de un Reel publicado mediante el nuevo flujo
 queda pendiente de verificar en Facebook.
+
+El 5 de diciembre de 2026 pasaron los 17 scripts, incluida la prueba de las rutas
+públicas del Publisher. Se desplegó el Worker con Wrangler (versión
+`be035934-53a8-4835-9d88-07f6b28d524b`). Se validó el HTML servido en producción,
+HTTP 200 en ambas páginas y en `/health`, y HTTP 401 sin credenciales en
+`/api/accounts`. Se confirmó el ícono PNG de 1024 × 1024 px en sRGB.
+
+El 12 de diciembre de 2026 se habilitó `compatibility_flags = ["fetch_redirect_error"]`
+en `publisher/worker/wrangler.toml` (desplegado en versión
+`297eea75-bfe9-4b38-ad26-e92bb4a6fb3f`) para que la carga de Reels de Facebook en
+`rupload.facebook.com` con `redirect: 'error'` no sea rechazada por Cloudflare Workers
+antes de llegar a Meta, se agregó prueba de regresión en `tests/scheduler-worker.js` y se
+actualizó la insignia del Programador (`assets/js/scheduler.js`) para mostrar
+`Listo para TikTok · Error en Meta` cuando TikTok está pendiente y Facebook o Instagram
+falló.
 
 ## Pendientes y límites conocidos
 
