@@ -153,6 +153,7 @@ function createMockR2() {
     processing_phase: { status: 'not_started' }, publishing_phase: { status: 'not_started' }
   };
   let fbReelStatus = uploadedReel;
+  let fbStoryStatus = uploadedReel;
   let finishCount = 0;
   let fbReelStartCount = 0;
   let videoStartCount = 0;
@@ -192,6 +193,23 @@ function createMockR2() {
       if (pauseFinish) await pauseFinish();
       return Response.json({ success: true });
     }
+    if (rawUrl.endsWith('/page-als/photos')) {
+      assert.equal(options.body.get('published'), 'false');
+      return Response.json({ id: 'fb_story_photo' });
+    }
+    if (rawUrl.endsWith('/page-als/photo_stories')) {
+      assert.equal(options.body.get('photo_id'), 'fb_story_photo');
+      return Response.json({ success: true, post_id: 'fb_photo_story_post' });
+    }
+    if (rawUrl.endsWith('/page-als/video_stories')) {
+      if (options.body.get('upload_phase') === 'start') {
+        return Response.json({ video_id: 'fb_story_video' });
+      }
+      assert.equal(options.body.get('upload_phase'), 'finish');
+      assert.equal(options.body.get('video_id'), 'fb_story_video');
+      assert.equal(options.body.has('video_state'), false);
+      return Response.json({ success: true, post_id: 'fb_video_story_post' });
+    }
     if (rawUrl.startsWith('https://rupload.facebook.com/')) {
       assert.equal(options.method, 'POST');
       assert.equal(options.headers.Authorization, 'OAuth PERMANENT_PAGE_TOKEN');
@@ -202,6 +220,7 @@ function createMockR2() {
       assert.equal(new URL(rawUrl).searchParams.get('fields'), 'status');
       return Response.json({ status: rawUrl.includes('/fb_reel_') ? fbReelStatus : fbVideoStatus });
     }
+    if (rawUrl.includes('/fb_story_video?')) return Response.json({ status: fbStoryStatus });
     if (rawUrl.endsWith('/ig-als/media')) {
       return new Response(JSON.stringify({ id: 'ig_container_777' }), { status: 200 });
     }
@@ -626,6 +645,56 @@ function createMockR2() {
   assert.equal(earlyDone.post.fbStatus, 'pending');
   assert.equal(earlyDone.post.status, 'scheduled', 'FB sigue programado para su hora sin adelantarse');
   assert(MEDIA_BUCKET.store.has(upload3.key), 'R2 debe permanecer disponible para el envío futuro de FB');
+
+  const scheduleStory = (mediaType, asset, overrides = {}) => indexMod.handleRequest(new Request(
+    'https://worker.example.dev/api/posts', {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pageId: 'page-als', platforms: ['fb', 'ig'], mediaType,
+        mediaUrls: [asset.url], r2Keys: [asset.key], scheduledAt: '2026-12-10 10:00', ...overrides
+      })
+    }
+  ), env, mockFetch);
+  const storyPhoto = await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/media', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'image/jpeg', 'X-Filename': 'historia.jpg' },
+    body: new Uint8Array([255, 216, 255])
+  }), env, mockFetch)).json();
+  const storyPhotoResponse = await scheduleStory('story_image', storyPhoto);
+  assert.equal(storyPhotoResponse.status, 201);
+  const { post: storyPhotoPost } = await storyPhotoResponse.json();
+  assert.equal(storyPhotoPost.status, 'scheduled');
+  igStatusCode = 'FINISHED';
+  const photoResult = await publishNow(storyPhotoPost.id);
+  assert.equal(photoResult.status, 'published');
+  assert.equal(photoResult.fbPostId, 'fb_photo_story_post');
+  assert(!MEDIA_BUCKET.store.has(storyPhoto.key));
+  const imageContainer = metaCalls.findLast(call => call.url.endsWith('/ig-als/media'));
+  assert.equal(imageContainer.body.get('media_type'), 'STORIES');
+  assert.equal(imageContainer.body.get('image_url'), storyPhoto.url);
+  assert.equal((await scheduleStory('story_video', upload3, { platforms: ['fb', 'tt'] })).status, 400);
+  assert.equal((await scheduleStory('story_video', upload3, { mediaUrls: [] })).status, 400);
+
+  const videoStoryAsset = await (await indexMod.handleRequest(new Request('https://worker.example.dev/api/media', {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'video/mp4', 'X-Filename': 'historia.mp4' },
+    body: new Uint8Array([8, 9, 10])
+  }), env, mockFetch)).json();
+  const { post: storyVideoPost } = await (await scheduleStory('story_video', videoStoryAsset)).json();
+  assert.equal((await publishNow(storyVideoPost.id)).status, 'processing');
+  const videoContainer = metaCalls.findLast(call => call.url.endsWith('/ig-als/media'));
+  assert.equal(videoContainer.body.get('media_type'), 'STORIES');
+  assert.equal(videoContainer.body.get('video_url'), videoStoryAsset.url);
+  const videoAfterFinish = await publishNow(storyVideoPost.id);
+  assert.equal(videoAfterFinish.fbStatus, 'processing');
+  assert.equal(videoAfterFinish.igStatus, 'published');
+  assert(MEDIA_BUCKET.store.has(videoStoryAsset.key));
+  fbStoryStatus = { video_status: 'ready' };
+  const videoResult = await publishNow(storyVideoPost.id);
+  assert.equal(videoResult.status, 'published');
+  assert.equal(videoResult.fbPostId, 'fb_video_story_post');
+  assert(!MEDIA_BUCKET.store.has(videoStoryAsset.key));
 
   console.log('Scheduler worker test OK: AES-GCM, R2 firmado y rangos HTTP, Facebook asíncrono, Instagram, TikTok asistido y limpieza.');
 })().catch(error => {

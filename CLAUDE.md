@@ -74,7 +74,8 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   (hasta 300 MB con subida multiparte >50 MB) y usa Cron para publicar en Meta y
   continuar el procesamiento de Instagram.
 - El Programador usa hora de Hermosillo y admite texto en Facebook, imagen, carrusel,
-  video y Reel. Instagram requiere una cuenta Business vinculada. TikTok (`tt`) opera
+  video y Reel. Las historias de imagen o video usan un archivo y destino Facebook o
+  Instagram Business. Instagram requiere una cuenta Business vinculada. TikTok (`tt`) opera
   en modo asistido (PC y celular): conserva el archivo en R2 con enlace de descarga
   (`?download=1`), botón para copiar caption y enlace a TikTok Studio hasta confirmar
   con `POST /api/posts/:id/tiktok-done` (o `mark_tiktok_published` en MCP). Para

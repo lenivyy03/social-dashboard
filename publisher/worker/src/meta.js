@@ -91,24 +91,41 @@ export async function publishToFacebook(account, post, token, env, fetchImpl = f
     return { postId: String(res.id || '') };
   }
 
-  if (post.mediaType === 'reel') {
-    const started = await metaRequest(fetchImpl, `${base}/${account.page_id}/video_reels`, {
+  if (post.mediaType === 'story_image') {
+    const photo = await metaRequest(fetchImpl, `${base}/${account.page_id}/photos`, {
+      method: 'POST',
+      body: formBody({ url: mediaUrls[0], published: false, access_token: token })
+    });
+    if (!photo.id) throw new Error('Facebook no devolvió ID de foto para la historia.');
+    const story = await metaRequest(fetchImpl, `${base}/${account.page_id}/photo_stories`, {
+      method: 'POST',
+      body: formBody({ photo_id: photo.id, access_token: token })
+    });
+    if (story.success !== true || !story.post_id) throw new Error('Facebook no confirmó la publicación de la historia.');
+    return { postId: String(story.post_id) };
+  }
+
+  if (post.mediaType === 'reel' || post.mediaType === 'story_video') {
+    const isStory = post.mediaType === 'story_video';
+    const edge = isStory ? 'video_stories' : 'video_reels';
+    const format = isStory ? 'video de la historia' : 'Reel';
+    const started = await metaRequest(fetchImpl, `${base}/${account.page_id}/${edge}`, {
       method: 'POST',
       body: formBody({ upload_phase: 'start', access_token: token })
     });
-    if (!started.video_id) throw new Error('Facebook no devolvió ID de Reel.');
+    if (!started.video_id) throw new Error(`Facebook no devolvió ID de ${format}.`);
     const postId = String(started.video_id);
     const version = env?.META_API_VERSION || DEFAULT_API_VERSION;
     const uploadUrl = new URL(started.upload_url || `https://rupload.facebook.com/video-upload/${version}/${postId}`);
     if (uploadUrl.origin !== 'https://rupload.facebook.com') {
-      throw new Error('Facebook devolvió una URL de carga de Reel inválida.');
+      throw new Error(`Facebook devolvió una URL de carga inválida para ${format}.`);
     }
     const uploaded = await metaRequest(fetchImpl, uploadUrl.href, {
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: `OAuth ${token}`, file_url: mediaUrls[0] }
     });
-    if (uploaded.success !== true) throw new Error('Facebook no confirmó la carga del Reel.');
+    if (uploaded.success !== true) throw new Error(`Facebook no confirmó la carga de ${format}.`);
     return { postId, processing: true };
   }
 
@@ -217,15 +234,25 @@ export async function checkFacebookVideo(account, post, token, env, fetchImpl = 
   }
   if ((completed(upload) || (!upload && video === 'upload_complete')) &&
     (publishing === 'not_started' || (!publishing && video === 'upload_complete'))) {
-    const finished = await metaRequest(fetchImpl, `${base}/${account.page_id}/video_reels`, {
+    const isStory = post.mediaType === 'story_video';
+    const edge = isStory ? 'video_stories' : 'video_reels';
+    const params = { upload_phase: 'finish', video_id: post.fbPostId, access_token: token };
+    if (!isStory) {
+      params.video_state = 'PUBLISHED';
+      params.description = post.caption || '';
+    }
+    const finished = await metaRequest(fetchImpl, `${base}/${account.page_id}/${edge}`, {
       method: 'POST',
-      body: formBody({
-        upload_phase: 'finish', video_id: post.fbPostId, video_state: 'PUBLISHED',
-        description: post.caption || '', access_token: token
-      })
+      body: formBody(params)
     });
-    if (finished.success !== true) throw new Error('Facebook no confirmó la finalización del Reel.');
-    return { ready: false, finishAcknowledged: true };
+    if (finished.success !== true) {
+      throw new Error(isStory ? 'Facebook no confirmó la finalización de la historia.' : 'Facebook no confirmó la finalización del Reel.');
+    }
+    return {
+      ready: false,
+      finishAcknowledged: true,
+      storyPostId: isStory && finished.post_id ? String(finished.post_id) : null
+    };
   }
   return { ready: false };
 }
@@ -244,6 +271,16 @@ export async function createInstagramContainer(account, post, token, env, fetchI
   if (!mediaUrls.length) throw new Error('Instagram requiere al menos una imagen o video HTTPS.');
   const base = graphBase(env);
   const caption = post.caption || '';
+
+  if (post.mediaType === 'story_image' || post.mediaType === 'story_video') {
+    const mediaParam = post.mediaType === 'story_image' ? 'image_url' : 'video_url';
+    const container = await metaRequest(fetchImpl, `${base}/${account.ig_user_id}/media`, {
+      method: 'POST',
+      body: formBody({ media_type: 'STORIES', [mediaParam]: mediaUrls[0], access_token: token })
+    });
+    if (!container.id) throw new Error('Instagram no devolvió ID para la historia.');
+    return { containerId: String(container.id), childIds: [] };
+  }
 
   if (post.mediaType === 'carousel' && mediaUrls.length > 1) {
     const childIds = [];

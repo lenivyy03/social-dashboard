@@ -1,5 +1,8 @@
 // Programador de Facebook e Instagram. El Worker conserva la cola y publica por Cron.
-const PUBLISHER_FORMATS={text:'Texto',image:'Imagen',carousel:'Carrusel',video:'Video',reel:'Reel'};
+const PUBLISHER_FORMATS={
+  text:'Texto',image:'Imagen',carousel:'Carrusel',video:'Video',reel:'Reel',
+  story_image:'Historia (imagen)',story_video:'Historia (video)'
+};
 const PUBLISHER_STATES={
   draft:'Borrador',scheduled:'Programada',processing:'En proceso',awaiting_manual:'Listo para TikTok',
   published:'Publicada',partial:'Publicada en parte',failed:'Fallida',cancelled:'Cancelada',
@@ -98,6 +101,9 @@ function viewProgramador(){
   view.connectionForm.addEventListener('input',()=>updatePublisherControls(view));
   view.sync.addEventListener('click',()=>syncPublisherAccounts(view));
   view.postForm.addEventListener('submit',event=>{event.preventDefault();schedulePublisherPost(view);});
+  view.postForm.addEventListener('change',event=>{
+    if(event.target.name==='format') updatePublisherControls(view);
+  });
   view.filter.addEventListener('change',()=>reloadPublisherQueue(view));
   view.reload.addEventListener('click',()=>reloadPublisherQueue(view));
   view.queue.addEventListener('click',event=>{
@@ -164,6 +170,14 @@ function updatePublisherControls(view){
   view.postFields.disabled=unavailable||!view.account;
   view.postForm.elements.ig.disabled=!view.account?.igUserId;
   if(!view.account?.igUserId) view.postForm.elements.ig.checked=false;
+  const {format,tt,caption,mediaFiles}=view.postForm.elements;
+  const isStory=format.value==='story_image'||format.value==='story_video';
+  tt.disabled=isStory;
+  if(isStory) tt.checked=false;
+  caption.disabled=isStory;
+  caption.placeholder=isStory?'Integra el texto en la imagen o el video.':'';
+  mediaFiles.multiple=!isStory;
+  mediaFiles.accept=isStory?(format.value==='story_image'?'image/*':'video/*'):'image/*,video/*';
   view.filter.disabled=view.reload.disabled=unavailable||!configured||!view.checked;
   view.queue.querySelectorAll('button').forEach(button=>{button.disabled=unavailable;});
   const ig=view.account?.igUsername?` (@${view.account.igUsername})`:'';
@@ -236,7 +250,8 @@ function readPublisherPost(view){
   const fields=view.postForm.elements;
   const platforms=Object.keys(PUBLISHER_NETWORKS).filter(key=>fields[key]?.checked&&!fields[key]?.disabled);
   const mediaType=fields.format.value;
-  const caption=fields.caption.value;
+  const isStory=mediaType==='story_image'||mediaType==='story_video';
+  const caption=isStory?'':fields.caption.value;
   const scheduledAt=fields.date.value;
   const mediaUrls=fields.mediaUrls.value.split(/\r?\n/).map(url=>url.trim()).filter(Boolean);
   const files=Array.from(fields.mediaFiles.files);
@@ -244,6 +259,7 @@ function readPublisherPost(view){
   const isoDate=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(scheduledAt)?`${scheduledAt}:00`:scheduledAt;
   const scheduleMs=Date.parse(`${isoDate}-07:00`);
   if(!platforms.length) throw new Error('Selecciona Facebook, Instagram, TikTok o varias redes.');
+  if(isStory&&platforms.includes('tt')) throw new Error('Selecciona Facebook o Instagram para programar una historia.');
   if(!Number.isFinite(scheduleMs)) throw new Error('Introduce una fecha y hora válidas de Hermosillo.');
   if(mediaType==='text'){
     if(platforms.includes('ig')||platforms.includes('tt')) throw new Error('Instagram y TikTok requieren un formato con imagen o video.');
@@ -261,11 +277,17 @@ function readPublisherPost(view){
     }
   }
   if(files.length&&scheduleMs-Date.now()>=PUBLISHER_MEDIA_TTL) throw new Error('Usa URLs externas para programar archivos con 35 días de anticipación o más.');
-  const imageOnly=mediaType==='image'||(mediaType==='carousel'&&platforms.includes('fb'));
+  const imageOnly=mediaType==='image'||mediaType==='story_image'||(mediaType==='carousel'&&platforms.includes('fb'));
   const mediaPattern=imageOnly?/^image\//:mediaType==='carousel'?/^(image|video)\//:/^video\//;
   for(const file of files){
     if(!file.size||file.size>PUBLISHER_MEDIA_LIMIT) throw new Error('Cada archivo debe tener un tamaño mayor que cero y de hasta 300 MB.');
     if(!mediaPattern.test(file.type)) throw new Error('El tipo de archivo no corresponde al formato. Facebook admite imágenes en carrusel.');
+    if(mediaType==='story_image'&&platforms.includes('ig')&&file.type!=='image/jpeg'){
+      throw new Error('Usa una imagen JPEG para la historia de Instagram.');
+    }
+    if(mediaType==='story_image'&&platforms.includes('fb')&&file.size>10*1024*1024){
+      throw new Error('La imagen de una historia de Facebook admite hasta 10 MB.');
+    }
   }
   const post={
     pageId:view.pageId,platforms,mediaType,caption,mediaUrls,r2Keys:[],scheduledAt,

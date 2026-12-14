@@ -61,6 +61,8 @@ Permisos habituales de Meta:
 4. Usa **Sincronizar páginas con el Worker** para conectar las páginas autorizadas por tu token. El panel confirma la sincronización de la página activa y su vínculo con Instagram Business.
 5. Elige destino (`Facebook`, `Instagram` y/o `TikTok (asistido)`), formato y hora de Hermosillo. Añade archivos (hasta 300 MB; subida automática por partes si supera 50 MB) o URLs HTTPS públicas según el formato. La autopublicación viene activada. Si la desactivas, la pieza queda pendiente de aprobación y el Cron la puede publicar a partir de la hora indicada una vez aprobada.
 
+Para historias, elige **Historia (imagen)** o **Historia (video)** y adjunta un archivo o URL HTTPS. Los destinos son páginas de Facebook y cuentas de Instagram Business. Usa JPEG para las imágenes de Instagram e integra el texto en el archivo. Desde el MCP, elige `story_image` o `story_video`.
+
 La cola por página permite filtrar por estado (incluido **Listo para TikTok**) y ver el resultado y los errores de cada red. Las piezas creadas desde el dashboard o el MCP se identifican en la cola. En piezas con **TikTok (asistido)**, Facebook e Instagram se autopublican por Cron mientras la tarjeta ofrece **⬇ Descargar archivo**, **📋 Copiar caption**, **↗ Abrir TikTok Studio** y **✓ Marcar publicado en TikTok** (funciona desde PC y celular, y limpia el archivo en R2 al concluir todas las redes). **Publicar ahora** inicia el envío inmediato, **Aprobar** habilita un borrador, **Reintentar** vuelve a programar las redes fallidas y **Cancelar** detiene lo pendiente y limpia R2. Para consultar un cambio posterior del Cron, usa **Actualizar cola**.
 
 ## Estructura

@@ -247,6 +247,23 @@ async function main(){
   assert.equal(requests.at(-2).method,'DELETE');
   assert.equal(requests.at(-2).route,'/api/posts/from-dashboard');
 
+  const storyFields=compose.elements;
+  storyFields.format.value='story_image';
+  storyFields.tt.checked=true;
+  compose.emit('change',{target:{name:'format'}});
+  assert.equal(storyFields.tt.disabled,true);
+  assert.equal(storyFields.tt.checked,false);
+  assert.equal(storyFields.caption.disabled,true);
+  storyFields.date.value=elements.date.value;
+  storyFields.ig.checked=true;
+  storyFields.mediaUrls.value='https://images.example/historia.jpg';
+  compose.emit('submit');
+  await tick();
+  assert.equal(requests.at(-2).json.mediaType,'story_image');
+  assert.deepEqual(requests.at(-2).json.platforms,['fb','ig']);
+  assert.match(queue.innerHTML,/Historia \(imagen\) · Dashboard/);
+  assert.equal(compose.elements.tt.disabled,false);
+
   // Una consulta tardía de la primera página no reemplaza la cola de la segunda.
   const oldQueue=deferred();
   pending={...oldQueue,match:(route,method,target)=>route==='/api/posts'&&method==='GET'&&target.searchParams.get('pageId')===a.pageId};

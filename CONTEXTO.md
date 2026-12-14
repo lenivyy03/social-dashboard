@@ -193,6 +193,12 @@ una decisión explícita sobre la arquitectura.
   regular. Conserva los IDs de Meta y avanza el procesamiento en el cron de cada minuto
   o con **Publicar ahora**. D1 coordina ambas entradas y conserva la confirmación de
   `finish` del Reel con las columnas existentes.
+- **Historias** de un archivo para Facebook e Instagram Business. El Programador ofrece
+  **Historia (imagen)** e **Historia (video)** y el MCP las expone como `story_image` y
+  `story_video`. Facebook usa `/photo_stories` y `/video_stories`, e Instagram usa
+  contenedores `STORIES`. Comparten la cola, los estados por red y el procesamiento de
+  video existente. El texto se integra en el archivo y el envío se verifica con Meta
+  simulada en las pruebas del Programador.
 - Se elimina la media de R2 al concluir todos los destinos con éxito o al cancelar
   antes de que Meta empiece a procesarla. Si se cancela durante el procesamiento,
   la regla de ciclo de vida de R2 elimina el archivo a los 36 días. Los enlaces
@@ -322,6 +328,11 @@ antes de llegar a Meta, se agregó prueba de regresión en `tests/scheduler-work
 actualizó la insignia del Programador (`assets/js/scheduler.js`) para mostrar
 `Listo para TikTok · Error en Meta` cuando TikTok está pendiente y Facebook o Instagram
 falló.
+
+El 14 de diciembre de 2026 pasaron los 17 scripts, incluyendo historias de imagen y
+video en Facebook e Instagram con respuestas simuladas de Meta. Se desplegó el Worker
+`902b8bfa-8974-4173-aecb-6b6700caf1e8` y se comprobó en producción la validación de ambos
+formatos. Queda pendiente observar una historia real completada por Meta.
 
 ## Pendientes y límites conocidos
 

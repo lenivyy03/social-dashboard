@@ -9,7 +9,7 @@ import {
 } from './meta.js';
 
 export const VALID_PLATFORMS = ['fb', 'ig', 'tt'];
-export const VALID_MEDIA_TYPES = ['text', 'image', 'carousel', 'video', 'reel'];
+export const VALID_MEDIA_TYPES = ['text', 'image', 'carousel', 'video', 'reel', 'story_image', 'story_video'];
 const MAX_META_POLL_ATTEMPTS = 20;
 const POLL_LEASE_PREFIX = 'lease:';
 const POLL_LEASE_MS = 5 * 60_000;
@@ -92,6 +92,11 @@ export function validatePostPayload(payload, account) {
     if (!/^https:\/\/.+/i.test(url)) {
       throw new Error('Todas las URLs de media deben ser HTTPS públicas.');
     }
+  }
+  if (mediaType === 'story_image' || mediaType === 'story_video') {
+    if (platforms.includes('tt')) throw new Error('Selecciona Facebook o Instagram para programar una historia.');
+    if (mediaUrls.length !== 1) throw new Error('Una historia requiere un solo archivo HTTPS.');
+    if (caption.trim()) throw new Error('Para una historia, integra el texto en la imagen o el video.');
   }
   if (platforms.includes('ig')) {
     if (!account.ig_user_id) {
@@ -261,15 +266,19 @@ async function processClaimedPost(row, env, options, lease) {
         fbError = null;
       } else {
         if (!fbPostId) throw new Error('Falta fb_post_id para completar la publicación.');
-        const fbFinishAcknowledged = Boolean(fbError?.startsWith(FB_FINISH_ACKNOWLEDGED));
-        const phaseStartedAt = fbFinishAcknowledged ? Number(fbError.slice(FB_FINISH_ACKNOWLEDGED.length)) : 1;
+        const finishAck = fbError?.startsWith(FB_FINISH_ACKNOWLEDGED)
+          ? fbError.slice(FB_FINISH_ACKNOWLEDGED.length).split(':') : [];
+        const fbFinishAcknowledged = finishAck.length > 0;
+        const [phaseStartedAt = '1', storyPostId] = finishAck;
         const checked = await checkFacebookVideo(account, { ...post, fbFinishAcknowledged }, token, env, fetchImpl);
         if (checked.ready) {
           fbStatus = 'published';
+          if (storyPostId) fbPostId = storyPostId;
           fbError = null;
         } else if (checked.finishAcknowledged) {
-          fbError = `${FB_FINISH_ACKNOWLEDGED}${attempts}`;
-        } else if (attempts - phaseStartedAt >= MAX_META_POLL_ATTEMPTS) {
+          const postIdSuffix = checked.storyPostId ? `:${checked.storyPostId}` : '';
+          fbError = `${FB_FINISH_ACKNOWLEDGED}${attempts}${postIdSuffix}`;
+        } else if (attempts - Number(phaseStartedAt) >= MAX_META_POLL_ATTEMPTS) {
           throw new Error(`Tiempo de espera agotado (${MAX_META_POLL_ATTEMPTS} consultas) esperando procesamiento en Facebook.`);
         }
       }
@@ -294,7 +303,7 @@ async function processClaimedPost(row, env, options, lease) {
       igError = null;
 
       // Vía rápida para imágenes (suelen quedar FINISHED de inmediato)
-      if (post.mediaType === 'image') {
+      if (post.mediaType === 'image' || post.mediaType === 'story_image') {
         const checked = await checkAndPublishInstagramContainer(account, igContainerId, token, env, fetchImpl);
         if (checked.ready) {
           igStatus = 'published';

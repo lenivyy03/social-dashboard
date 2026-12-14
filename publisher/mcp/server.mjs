@@ -71,10 +71,10 @@ export const TOOLS = [
         },
         mediaType: {
           type: 'string',
-          enum: ['text', 'image', 'carousel', 'video', 'reel'],
-          description: 'Tipo de pieza. Si se omite, se infiere según los archivos.'
+          enum: ['text', 'image', 'carousel', 'video', 'reel', 'story_image', 'story_video'],
+          description: 'Si se omite, se infiere según los archivos. Para historias indica story_image o story_video, un archivo y destino Facebook y/o Instagram Business.'
         },
-        caption: { type: 'string', description: 'Texto o descripción de la publicación.' },
+        caption: { type: 'string', description: 'Texto o descripción de la publicación. Omite este campo para historias e integra el texto en el archivo.' },
         scheduledAt: {
           type: 'string',
           description: 'Fecha y hora de publicación (ISO con zona horaria, ej. 2026-12-05T18:00:00-07:00, o local en Hermosillo: 2026-12-05 18:00).'
@@ -344,13 +344,25 @@ export function createPublisherClient(config = {}) {
     }
     if (name === 'schedule_post') {
       const mediaUrls = Array.isArray(args.mediaUrls) ? [...args.mediaUrls] : [];
+      const localFiles = Array.isArray(args.localFiles) ? args.localFiles : [];
       const r2Keys = [];
-      if (Array.isArray(args.localFiles) && args.localFiles.length) {
-        for (const filePath of args.localFiles) {
-          const uploaded = await uploadLocalFile(filePath);
-          mediaUrls.push(uploaded.url);
-          if (uploaded.key) r2Keys.push(uploaded.key);
+      if (args.mediaType === 'story_image' || args.mediaType === 'story_video') {
+        if (localFiles.length + mediaUrls.length !== 1) throw new Error('Una historia requiere un solo archivo o URL HTTPS.');
+        if (args.platforms?.includes('tt')) throw new Error('Selecciona Facebook o Instagram para programar una historia.');
+        if (String(args.caption || '').trim()) throw new Error('Para una historia, integra el texto en la imagen o el video.');
+        if (localFiles.length) {
+          const mime = mimeTypeFromPath(localFiles[0]);
+          const validMedia = args.mediaType === 'story_video' ? mime.startsWith('video/') : mime.startsWith('image/');
+          if (!validMedia) throw new Error('El tipo de archivo no corresponde al formato de la historia.');
+          if (args.mediaType === 'story_image' && args.platforms?.includes('ig') && mime !== 'image/jpeg') {
+            throw new Error('Usa una imagen JPEG para la historia de Instagram.');
+          }
         }
+      }
+      for (const filePath of localFiles) {
+        const uploaded = await uploadLocalFile(filePath);
+        mediaUrls.push(uploaded.url);
+        if (uploaded.key) r2Keys.push(uploaded.key);
       }
       return request('/api/posts', {
         method: 'POST',

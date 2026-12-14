@@ -140,7 +140,9 @@ async function testFaststart(mcp) {
 
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.equal(list.result.tools.length, 7);
-  assert(list.result.tools.some(t => t.name === 'schedule_post'));
+  const scheduleTool = list.result.tools.find(tool => tool.name === 'schedule_post');
+  assert(scheduleTool.inputSchema.properties.mediaType.enum.includes('story_image'));
+  assert(scheduleTool.inputSchema.properties.mediaType.enum.includes('story_video'));
   assert(list.result.tools.some(t => t.name === 'mark_tiktok_published'));
 
   // Notificación sin id devuelve null
@@ -156,13 +158,14 @@ async function testFaststart(mcp) {
       arguments: {
         pageId: 'p1',
         platforms: ['fb', 'ig'],
-        caption: 'Hola desde MCP',
+        mediaType: 'story_image',
         scheduledAt: '2026-12-08 17:30',
         localFiles: ['/tmp/promo.jpg']
       }
     }
   });
   assert.equal(scheduled.result.isError, false);
+  assert.equal(scheduled.result.structuredContent.post.mediaType, 'story_image');
   assert.equal(scheduled.result.structuredContent.post.autoPublish, true);
   assert.equal(scheduled.result.structuredContent.post.r2Keys[0], 'uploads/1-demo.jpg');
   assert.equal(calls[0].headers['Content-Type'], 'image/jpeg');
