@@ -354,12 +354,14 @@ La migración 003 aplicada sobre el esquema anterior produce las mismas columnas
 de un clip de prueba desde un enlace firmado del Worker y la validación de las consultas,
 sin publicar. Antes se publicaron 15 videos de la Dra. Laura con esa API mediante un script.
 
+Ese mismo día se aplicó la migración 003 en D1, se configuró `BUFFER_API_KEY`, se desplegó
+el Worker `1373a875-885f-4786-a2ab-6b81430d0e9e` y se enlazaron Botas San Felipe, ALS y
+Dra. Laura. El primer reel enviado desde la cola fue el de texanas de Botas: quedó
+publicado en unos 80 segundos con su enlace guardado.
+
 ## Pendientes y límites conocidos
 
-- **TikTok automático:** falta aplicar la migración 003, configurar `BUFFER_API_KEY`,
-  desplegar el Worker, enlazar las tres páginas y publicar un video real desde la cola.
-  Los carruseles de TikTok siguen asistidos.
-
+- **TikTok automático:** los carruseles y las imágenes siguen asistidos.
 - **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
   acceso a `act_<id>` y, cuando exista, `effective_object_story_id` del creativo para
   enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
