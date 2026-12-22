@@ -3,7 +3,7 @@
 ## Contexto acumulado y continuidad
 
 Leer [CONTEXTO.md](CONTEXTO.md) para el estado actual, el historial de mejoras,
-las verificaciones y los pendientes conocidos (actualizado el 2 de diciembre de 2026).
+las verificaciones y los pendientes conocidos (actualizado el 22 de diciembre de 2026).
 Al terminar cambios en el proyecto, actualizar ese archivo con lo implementado,
 las decisiones nuevas, las verificaciones realizadas y los pendientes que cambien.
 Mantener las reglas de este archivo y `AGENTS.md` coherentes entre sí.
@@ -67,7 +67,7 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   `effective_object_story_id` del creativo, cuando exista, para vincularlo con la
   publicación de Facebook. La tarea sigue pendiente y el marcado de pagado es manual.
 
-## Programador de Facebook, Instagram y TikTok asistido
+## Programador de Facebook, Instagram y TikTok
 
 - `publisher/worker/` atiende el dashboard y `publisher/mcp/server.mjs`. El Worker
   guarda la cola y los tokens de página cifrados en D1, sube media temporal a R2
@@ -75,12 +75,21 @@ Instagram carga captions/likes pero el alcance/guardados quedan en 0 en silencio
   continuar el procesamiento de Instagram.
 - El Programador usa hora de Hermosillo y admite texto en Facebook, imagen, carrusel,
   video y Reel. Las historias de imagen o video usan un archivo y destino Facebook o
-  Instagram Business. Instagram requiere una cuenta Business vinculada. TikTok (`tt`) opera
-  en modo asistido (PC y celular): conserva el archivo en R2 con enlace de descarga
-  (`?download=1`), botón para copiar caption y enlace a TikTok Studio hasta confirmar
-  con `POST /api/posts/:id/tiktok-done` (o `mark_tiktok_published` en MCP). Para
+  Instagram Business. Instagram requiere una cuenta Business vinculada. Para
   sincronizar páginas, el token de Meta requiere también `pages_manage_posts` e
   `instagram_content_publish`. El despliegue se describe en `publisher/README.md`.
+- **TikTok (`tt`) automático:** los formatos `video` y `reel` se publican mediante la API
+  de Buffer (`publisher/worker/src/buffer.js`, secreto `BUFFER_API_KEY`) si la página
+  tiene una cuenta enlazada en `accounts.tt_channel_id`. Debe costar $0: se usa Buffer
+  Free (3 cuentas de TikTok). TikTok no aprueba apps internas de agencia para publicar
+  directo, por eso se usa un intermediario.
+- **TikTok asistido (PC y celular):** se usa con imágenes, carruseles, cuentas sin enlazar
+  y cuando falla el envío automático. Conserva el archivo en R2 con enlace de descarga
+  (`?download=1`), botón para copiar caption y enlace a TikTok Studio hasta confirmar
+  con `POST /api/posts/:id/tiktok-done` (o `mark_tiktok_published` en MCP).
+- **No duplicar videos en TikTok:** `tt_submitted_at` se guarda antes de crear el post en
+  Buffer. Si el resultado es incierto, la pieza pasa a `ready` con un aviso y nunca se
+  crea otra vez sola. Una pieza `ready` solo se reenvía con `retryTikTok: true`.
 - La conexión vive en `sd_publisher_cfg` dentro de `localStorage`. Los secretos del
   Worker se configuran en Cloudflare. Nunca exportar `LS.publisher` ni tokens en el
   respaldo JSON v2 y nunca guardar credenciales reales en Git.

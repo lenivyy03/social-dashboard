@@ -1,4 +1,4 @@
-// Programador de Facebook e Instagram. El Worker conserva la cola y publica por Cron.
+// Programador de Facebook, Instagram y TikTok. El Worker conserva la cola y publica por Cron.
 const PUBLISHER_FORMATS={
   text:'Texto',image:'Imagen',carousel:'Carrusel',video:'Video',reel:'Reel',
   story_image:'Historia (imagen)',story_video:'Historia (video)'
@@ -10,6 +10,8 @@ const PUBLISHER_STATES={
 };
 const PUBLISHER_QUEUE_STATES=['draft','scheduled','processing','awaiting_manual','published','partial','failed','cancelled'];
 const PUBLISHER_NETWORKS={fb:'Facebook',ig:'Instagram',tt:'TikTok'};
+const TIKTOK_AUTO_FORMATS=['video','reel'];
+const TIKTOK_CAPTION_LIMIT=2200;
 const TIKTOK_STUDIO_UPLOAD_URL='https://www.tiktok.com/tiktokstudio/upload';
 const PUBLISHER_MEDIA_LIMIT=300*1024*1024;
 const PUBLISHER_SINGLE_UPLOAD_LIMIT=50*1024*1024;
@@ -43,6 +45,7 @@ function viewProgramador(){
       </form>
       <p class="publisher-note">Probar conexión guarda la configuración en este navegador. La sincronización envía al Worker el token de Meta para conectar tus páginas autorizadas.</p>
       <p id="publisherAccount" class="publisher-account" role="status"></p>
+      <div id="publisherTikTok" class="publisher-actions"></div>
       <p id="publisherConnectionFeedback" class="publisher-feedback" role="status"></p>
     </section>
     <section class="card-box publisher-panel" aria-labelledby="publisherComposeTitle">
@@ -53,7 +56,7 @@ function viewProgramador(){
           <fieldset class="publisher-networks"><legend>Redes de destino</legend>
             <label><input type="checkbox" name="fb" checked> Facebook</label>
             <label><input type="checkbox" name="ig" disabled> Instagram</label>
-            <label><input type="checkbox" name="tt"> TikTok (asistido)</label>
+            <label><input type="checkbox" name="tt"> <span id="publisherTikTokMode">TikTok (asistido)</span></label>
           </fieldset>
           <div class="form-grid two">
             <div class="form-field"><label for="publisherFormat">Formato</label><select id="publisherFormat" name="format">${Object.entries(PUBLISHER_FORMATS).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></div>
@@ -87,9 +90,9 @@ function viewProgramador(){
   const root=document.getElementById('publisherView');
   const find=id=>root.querySelector(`#publisher${id}`);
   const view={
-    root,pageId:currentPage.id,token:TOKEN,config:LS.publisher,account:null,checked:false,
+    root,pageId:currentPage.id,token:TOKEN,config:LS.publisher,accounts:[],account:null,checked:false,
     busy:false,posts:[],connectionForm:find('ConnectionForm'),connectionFields:find('ConnectionFields'),
-    sync:find('Sync'),accountStatus:find('Account'),connectionFeedback:find('ConnectionFeedback'),
+    sync:find('Sync'),accountStatus:find('Account'),tiktok:find('TikTok'),tiktokMode:find('TikTokMode'),connectionFeedback:find('ConnectionFeedback'),
     postForm:find('PostForm'),postFields:find('PostFields'),postFeedback:find('PostFeedback'),
     filter:find('Filter'),reload:find('Reload'),queue:find('Queue'),
     queueFeedback:find('QueueFeedback'),queueStatus:find('QueueStatus')
@@ -100,6 +103,10 @@ function viewProgramador(){
   view.connectionForm.addEventListener('submit',event=>{event.preventDefault();testPublisherConnection(view);});
   view.connectionForm.addEventListener('input',()=>updatePublisherControls(view));
   view.sync.addEventListener('click',()=>syncPublisherAccounts(view));
+  view.tiktok.addEventListener('click',event=>{
+    const button=event.target.closest('button[data-tiktok-action]');
+    if(button) changePublisherTikTok(view,button.dataset.tiktokAction,button.dataset.channelId);
+  });
   view.postForm.addEventListener('submit',event=>{event.preventDefault();schedulePublisherPost(view);});
   view.postForm.addEventListener('change',event=>{
     if(event.target.name==='format') updatePublisherControls(view);
@@ -179,7 +186,11 @@ function updatePublisherControls(view){
   mediaFiles.multiple=!isStory;
   mediaFiles.accept=isStory?(format.value==='story_image'?'image/*':'video/*'):'image/*,video/*';
   view.filter.disabled=view.reload.disabled=unavailable||!configured||!view.checked;
-  view.queue.querySelectorAll('button').forEach(button=>{button.disabled=unavailable;});
+  for(const container of [view.queue,view.tiktok]){
+    container.querySelectorAll('button').forEach(button=>{button.disabled=unavailable;});
+  }
+  view.tiktokMode.textContent=isTikTokAutomatic(view.account,format.value)
+    ? `TikTok (automático · @${view.account.ttUsername})`:'TikTok (asistido)';
   const ig=view.account?.igUsername?` (@${view.account.igUsername})`:'';
   view.accountStatus.textContent=view.account
     ? `Página activa sincronizada · ${view.account.igUserId?`Instagram Business vinculado${ig}`:'Sin Instagram Business vinculado'}`
@@ -204,8 +215,48 @@ async function runPublisherTask(view,feedback,progress,task){
 async function loadPublisherAccounts(view){
   const {accounts}=await publisherRequest(view.config,'/api/accounts');
   if(!publisherViewIsActive(view)) return;
+  view.accounts=accounts;
   view.account=accounts.find(account=>String(account.pageId)===String(view.pageId))||null;
   view.checked=true;
+  renderPublisherTikTok(view);
+}
+
+function isTikTokAutomatic(account,mediaType){
+  return Boolean(account?.ttAutomatic)&&TIKTOK_AUTO_FORMATS.includes(mediaType);
+}
+
+function renderPublisherTikTok(view,channels=null){
+  const button=(action,label,id='')=>`<button class="ctrl-btn" type="button" data-tiktok-action="${action}" data-channel-id="${esc(id)}">${esc(label)}</button>`;
+  if(!view.account) view.tiktok.innerHTML='';
+  else if(view.account.ttChannelId){
+    const state=view.account.ttAutomatic?'TikTok automático para videos':'TikTok enlazado · Falta la clave de Buffer en el Worker';
+    view.tiktok.innerHTML=`<span class="publisher-note">${state} · <strong>@${esc(view.account.ttUsername)}</strong></span>${button('disconnect','Desconectar TikTok')}`;
+  }else if(channels){
+    view.tiktok.innerHTML=channels.length
+      ? `<span class="publisher-note">Elige la cuenta de este cliente</span>${channels.map(channel=>button('connect',`@${channel.username}`,channel.id)).join('')}`
+      : '<span class="publisher-note">No hay cuentas de TikTok libres en Buffer. Conéctala primero en buffer.com.</span>';
+  }else view.tiktok.innerHTML=button('list','Conectar TikTok automático');
+}
+
+function changePublisherTikTok(view,action,channelId){
+  if(!view.account) return;
+  return runPublisherTask(view,view.connectionFeedback,'Consultando TikTok…',async()=>{
+    if(action==='list'){
+      const {channels}=await publisherRequest(view.config,'/api/tiktok/channels');
+      if(!publisherViewIsActive(view)) return;
+      const linked=new Set(view.accounts.map(account=>account.ttChannelId));
+      renderPublisherTikTok(view,channels.filter(channel=>channel.available&&!linked.has(channel.id)));
+      setPublisherFeedback(view,view.connectionFeedback,'');
+      return;
+    }
+    await publisherRequest(view.config,`/api/accounts/${encodeURIComponent(view.pageId)}/tiktok`,{
+      method:'PUT',json:{channelId:action==='connect'?channelId:null}
+    });
+    if(!publisherViewIsActive(view)) return;
+    await loadPublisherAccounts(view);
+    setPublisherFeedback(view,view.connectionFeedback,action==='connect'?'TikTok automático conectado.':'TikTok vuelve al modo asistido.');
+    await refreshPublisherQueue(view);
+  });
 }
 
 function testPublisherConnection(view){
@@ -219,6 +270,8 @@ function testPublisherConnection(view){
     fields.apiKey.value=config.apiKey;
     view.checked=false;
     view.account=null;
+    view.accounts=[];
+    renderPublisherTikTok(view);
     view.posts=[];
     view.queue.innerHTML='';
     setPublisherFeedback(view,view.queueFeedback,'');
@@ -260,6 +313,9 @@ function readPublisherPost(view){
   const scheduleMs=Date.parse(`${isoDate}-07:00`);
   if(!platforms.length) throw new Error('Selecciona Facebook, Instagram, TikTok o varias redes.');
   if(isStory&&platforms.includes('tt')) throw new Error('Selecciona Facebook o Instagram para programar una historia.');
+  if(platforms.includes('tt')&&isTikTokAutomatic(view.account,mediaType)&&caption.length>TIKTOK_CAPTION_LIMIT){
+    throw new Error(`TikTok admite hasta ${TIKTOK_CAPTION_LIMIT} caracteres de texto con video.`);
+  }
   if(!Number.isFinite(scheduleMs)) throw new Error('Introduce una fecha y hora válidas de Hermosillo.');
   if(mediaType==='text'){
     if(platforms.includes('ig')||platforms.includes('tt')) throw new Error('Instagram y TikTok requieren un formato con imagen o video.');
@@ -366,6 +422,7 @@ function publisherPostActions(post,account){
   const needsTikTokDone=post.platforms.includes('tt')&&post.ttStatus!=='published';
   const hasFailedMeta=post.fbStatus==='failed'||post.igStatus==='failed';
   if(post.status==='awaiting_manual'){
+    if(post.ttStatus==='ready'&&isTikTokAutomatic(account,post.mediaType)) actions.push(['tiktok-auto','Publicar en TikTok automáticamente']);
     if(needsTikTokDone) actions.push(['tiktok-done','✓ Marcar publicado en TikTok']);
     if(account&&hasFailedMeta) actions.push(['approve','Reintentar']);
     actions.push(['cancel','Cancelar']);
@@ -390,7 +447,8 @@ function publisherDownloadUrl(url){
 }
 
 function renderTikTokAssistBar(post,view){
-  if(!post.platforms.includes('tt')||post.status==='cancelled'||post.ttStatus==='published') return '';
+  if(!post.platforms.includes('tt')||post.status==='cancelled'||['published','processing'].includes(post.ttStatus)) return '';
+  if(post.ttStatus==='pending'&&isTikTokAutomatic(view.account,post.mediaType)) return '';
   const urls=Array.isArray(post.mediaUrls)?post.mediaUrls:[];
   const downloads=urls.map((url,idx)=>`<a class="ctrl-btn tt-assist-link" href="${esc(publisherDownloadUrl(url))}" target="_blank" rel="noopener" download>${urls.length>1?`⬇ Archivo ${idx+1}`:'⬇ Descargar archivo'}</a>`).join('');
   const copyBtn=post.caption?`<button class="ctrl-btn" type="button" data-publisher-action="copy-caption" data-post-id="${esc(post.id)}" ${view.busy?'disabled':''}>📋 Copiar caption</button>`:'';
@@ -420,7 +478,9 @@ function renderPublisherPost(post,view){
     const active=post.platforms.includes(key);
     const error=active?post[`${key}Error`]:null;
     const status=active?publisherStatusLabel(post[`${key}Status`]):'Sin destino';
-    return `<div><dt class="publisher-network ${key}">${label}</dt><dd>${esc(status)||'—'}${error?`<span class="publisher-error">${esc(redactPublisherSecrets(view,error))}</span>`:''}</dd></div>`;
+    const link=key==='tt'&&/^https:\/\//i.test(post.ttPostUrl||'')
+      ? ` · <a href="${esc(post.ttPostUrl)}" target="_blank" rel="noopener">Ver en TikTok</a>`:'';
+    return `<div><dt class="publisher-network ${key}">${label}</dt><dd>${esc(status)||'—'}${link}${error?`<span class="publisher-error">${esc(redactPublisherSecrets(view,error))}</span>`:''}</dd></div>`;
   }).join('');
   const actions=publisherPostActions(post,view.account).map(([action,label])=>
     `<button class="ctrl-btn" type="button" data-publisher-action="${action}" data-post-id="${esc(post.id)}" ${view.busy?'disabled':''}>${label}</button>`
@@ -476,6 +536,9 @@ function changePublisherPost(view,id,action){
     }else if(action==='tiktok-done'){
       const {post:updated}=await publisherRequest(view.config,`${path}/tiktok-done`,{method:'POST',json:{}});
       message=`TikTok marcado como publicado · ${publisherStatusLabel(updated.status)}`;
+    }else if(action==='tiktok-auto'){
+      await publisherRequest(view.config,path,{method:'PATCH',json:{approved:true,status:'scheduled',retryTikTok:true}});
+      message='El video se enviará a TikTok en el siguiente minuto.';
     }else if(action==='approve'){
       await publisherRequest(view.config,path,{method:'PATCH',json:{approved:true,status:'scheduled'}});
       message=post.status==='draft'?'Publicación aprobada.':'Reintento programado.';

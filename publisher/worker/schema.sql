@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   token_iv TEXT NOT NULL,
   token_type TEXT NOT NULL DEFAULT 'page_long_lived',
   default_auto_publish INTEGER NOT NULL DEFAULT 1,
+  tt_provider TEXT,
+  tt_channel_id TEXT,
+  tt_organization_id TEXT,
+  tt_username TEXT,
   updated_at TEXT NOT NULL
 );
 
@@ -38,6 +42,11 @@ CREATE TABLE IF NOT EXISTS scheduled_posts (
   tt_status TEXT NOT NULL DEFAULT 'skipped',
   tt_post_url TEXT,
   tt_published_at TEXT,
+  tt_error TEXT,
+  tt_asset_id TEXT,
+  tt_remote_id TEXT,
+  tt_started_at TEXT,
+  tt_submitted_at TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   last_attempt_at TEXT,
   published_at TEXT,

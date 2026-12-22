@@ -110,6 +110,16 @@ const context=vm.createContext({
       accounts=[a,b];
       return response({connected:accounts,count:2});
     }
+    if(route==='/api/tiktok/channels') return response({channels:[
+      {id:'canal-libre',username:'libre<b>',available:true},
+      {id:'canal-ocupado',username:'ocupado',available:true},
+      {id:'canal-caido',username:'caido',available:false}
+    ]});
+    if(route==='/api/accounts/page-b/tiktok'){
+      assert.equal(method,'PUT');
+      Object.assign(b,{ttChannelId:json.channelId,ttUsername:json.channelId&&'libre',ttAutomatic:Boolean(json.channelId)});
+      return response({pageId:'page-b'});
+    }
     if(route==='/api/media'){
       assert.equal(method,'POST');
       assert.equal(headers['Content-Type'],undefined,'El navegador agrega el límite de multipart/form-data');
@@ -133,7 +143,7 @@ const context=vm.createContext({
     if(method==='POST'&&suffix==='/publish-now'){post.status='processing';return response({post});}
     if(method==='POST'&&suffix==='/tiktok-done'){post.ttStatus='published';post.status='published';return response({post});}
     if(method==='PATCH'){
-      assert.deepEqual(json,{approved:true,status:'scheduled'});
+      assert.deepEqual(json,id==='tt-retry'?{approved:true,status:'scheduled',retryTikTok:true}:{approved:true,status:'scheduled'});
       post.status='scheduled';
       return response({post});
     }
@@ -317,7 +327,57 @@ async function main(){
   await action('tt-ready','tiktok-done');
   assert.equal(requests.at(-2).route,'/api/posts/tt-ready/tiktok-done');
   assert.match(dom.part('QueueFeedback').textContent,/TikTok marcado como publicado/);
-  console.log('Programador UI OK: respaldo sin credenciales, conexión, archivos, cola, TikTok asistido, acciones y carreras.');
+
+  // TikTok automático: elegir una cuenta libre, etiquetas por formato y reintento explícito.
+  a.ttChannelId='canal-ocupado';
+  const tiktok=dom.part('TikTok');
+  const tiktokAction=(tiktokAction,channelId='')=>{
+    tiktok.emit('click',{target:{closest:()=>({dataset:{tiktokAction,channelId}})}});
+    return tick();
+  };
+  dom.part('ConnectionForm').emit('submit');
+  await tick();
+  assert.match(tiktok.innerHTML,/Conectar TikTok automático/);
+  assert.equal(dom.part('TikTokMode').textContent,'TikTok (asistido)');
+  await tiktokAction('list');
+  assert.match(tiktok.innerHTML,/data-channel-id="canal-libre">@libre&lt;b&gt;/);
+  assert.doesNotMatch(tiktok.innerHTML,/ocupado|caido/);
+  posts.push(preparePost('tt-retry','awaiting_manual',{pageId:'page-b',platforms:['tt'],ttStatus:'ready',ttError:'Buffer respondió HTTP 422',mediaUrls:[]}));
+  posts.push(preparePost('tt-foto','awaiting_manual',{pageId:'page-b',platforms:['tt'],mediaType:'image',ttStatus:'ready',mediaUrls:[]}));
+  await tiktokAction('connect','canal-libre');
+  assert.match(tiktok.innerHTML,/TikTok automático para videos[\s\S]*@libre/);
+  const formTikTok=dom.part('PostForm');
+  for(const [format,label] of [['reel','TikTok (automático · @libre)'],['image','TikTok (asistido)'],['video','TikTok (automático · @libre)']]){
+    formTikTok.elements.format.value=format;
+    formTikTok.emit('change',{target:{name:'format'}});
+    assert.equal(dom.part('TikTokMode').textContent,label);
+  }
+  const queueTikTok=dom.part('Queue');
+  assert.match(queueTikTok.innerHTML,/data-publisher-action="tiktok-auto" data-post-id="tt-retry"/);
+  assert.doesNotMatch(queueTikTok.innerHTML,/data-publisher-action="tiktok-auto" data-post-id="tt-foto"/);
+  assert.match(queueTikTok.innerHTML,/HTTP 422/);
+  await action('tt-retry','tiktok-auto');
+  assert.equal(requests.at(-2).method,'PATCH');
+
+  posts=[preparePost('tt-auto','scheduled',{pageId:'page-b',platforms:['tt'],ttStatus:'pending',mediaUrls:[]})];
+  for(const [status,ttStatus] of [['scheduled','pending'],['processing','processing'],['published','published']]){
+    Object.assign(posts[0],{status,ttStatus,ttPostUrl:ttStatus==='published'?'https://www.tiktok.com/@libre/video/1':null});
+    dom.part('Reload').emit('click');
+    await tick();
+    assert.doesNotMatch(queueTikTok.innerHTML,/Entrega asistida/);
+  }
+  assert.match(queueTikTok.innerHTML,/href="https:\/\/www\.tiktok\.com\/@libre\/video\/1"[^>]*>Ver en TikTok/);
+  formTikTok.elements.date.value=elements.date.value;
+  formTikTok.elements.fb.checked=false;
+  formTikTok.elements.tt.checked=true;
+  formTikTok.elements.caption.value='x'.repeat(2201);
+  formTikTok.emit('submit');
+  await tick();
+  assert.match(dom.part('PostFeedback').textContent,/2200 caracteres/);
+  await tiktokAction('disconnect');
+  assert.match(tiktok.innerHTML,/Conectar TikTok automático/);
+  assert.equal(dom.part('TikTokMode').textContent,'TikTok (asistido)');
+  console.log('Programador UI OK: respaldo sin credenciales, conexión, archivos, cola, TikTok asistido y automático, acciones y carreras.');
 }
 
 main().catch(error=>{console.error(error);process.exitCode=1;});

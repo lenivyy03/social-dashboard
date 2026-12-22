@@ -196,7 +196,7 @@ function renderView(){
   document.getElementById('monthTabsWrap').innerHTML=(hideAnalytics||!data)?'':renderMonthDropdown(data);
   document.getElementById('loadMoreWrap').innerHTML=showMetaHistory?renderLoadMoreBtn(meta):'';
   if(publisherMode){
-    document.getElementById('subLine').textContent='Publicación programada · Facebook, Instagram y TikTok (asistido)';
+    document.getElementById('subLine').textContent='Publicación programada · Facebook, Instagram y TikTok';
     viewProgramador(meta);
     return;
   }

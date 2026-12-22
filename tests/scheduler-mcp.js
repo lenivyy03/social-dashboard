@@ -120,6 +120,12 @@ async function testFaststart(mcp) {
     if (String(url).endsWith('/api/posts/post_1/tiktok-done') && options.method === 'POST') {
       return new Response(JSON.stringify({ post: { id: 'post_1', status: 'published', ttStatus: 'published' } }), { status: 200 });
     }
+    if (String(url).endsWith('/api/tiktok/channels')) {
+      return Response.json({ channels: [{ id: 'canal-1', username: 'demo', available: true }] });
+    }
+    if (String(url).endsWith('/api/accounts/p1/tiktok') && options.method === 'PUT') {
+      return Response.json({ pageId: 'p1', ttChannelId: JSON.parse(options.body).channelId });
+    }
     if (String(url).endsWith('/api/posts/post_1') && options.method === 'DELETE') {
       return new Response(JSON.stringify({ ok: true, id: 'post_1', status: 'cancelled' }), { status: 200 });
     }
@@ -139,7 +145,7 @@ async function testFaststart(mcp) {
   assert.equal(init.result.serverInfo.name, 'social-dashboard-publisher');
 
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 7);
+  assert.equal(list.result.tools.length, 9);
   const scheduleTool = list.result.tools.find(tool => tool.name === 'schedule_post');
   assert(scheduleTool.inputSchema.properties.mediaType.enum.includes('story_image'));
   assert(scheduleTool.inputSchema.properties.mediaType.enum.includes('story_video'));
@@ -209,9 +215,18 @@ async function testFaststart(mcp) {
   assert.equal(ttDone.result.isError, false);
   assert.equal(ttDone.result.structuredContent.post.ttStatus, 'published');
 
+  const callTool = async (name, args) => (await handle({
+    jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args }
+  })).result;
+  assert.equal((await callTool('list_tiktok_channels', {})).structuredContent.channels[0].id, 'canal-1');
+  for (const channelId of ['canal-1', null]) {
+    assert.equal((await callTool('connect_tiktok_channel', { pageId: 'p1', channelId })).structuredContent.ttChannelId, channelId);
+  }
+  assert.equal((await callTool('connect_tiktok_channel', { pageId: 'p1' })).isError, true);
+
   await testFaststart(mcp);
 
-  console.log('Scheduler MCP test OK: JSON-RPC 2.0, subida local con faststart, TikTok asistido y programación directa.');
+  console.log('Scheduler MCP test OK: JSON-RPC 2.0, subida local con faststart, TikTok asistido y automático, y programación directa.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

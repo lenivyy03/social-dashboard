@@ -696,7 +696,223 @@ function createMockR2() {
   assert.equal(videoResult.fbPostId, 'fb_video_story_post');
   assert(!MEDIA_BUCKET.store.has(videoStoryAsset.key));
 
-  console.log('Scheduler worker test OK: AES-GCM, R2 firmado y rangos HTTP, Facebook asíncrono, Instagram, TikTok asistido y limpieza.');
+  // TikTok automático mediante Buffer. Cada caso usa un canal enlazado y respuestas simuladas.
+  const bufferEnv = { ...env, BUFFER_API_KEY: 'buffer-secreta' };
+  let buffer;
+  const resetBuffer = (overrides = {}) => {
+    buffer = {
+      upload: () => Response.json({ id: 'asset-1', status: 'ready' }),
+      asset: () => 'ready',
+      create: () => Response.json({ data: { createPost: { post: { id: 'buffer-post-1' } } } }),
+      post: () => ({ status: 'sent', externalLink: 'https://www.tiktok.com/@als20mx/video/1' }),
+      uploads: [], created: [], ...overrides
+    };
+  };
+  const bufferFetch = async (url, options = {}) => {
+    const { host } = new URL(String(url));
+    if (!host.endsWith('buffer.com')) return mockFetch(url, options);
+    assert.equal(options.headers.Authorization, 'Bearer buffer-secreta');
+    const body = JSON.parse(options.body);
+    if (host === 'uploads.buffer.com') {
+      buffer.uploads.push(body);
+      return buffer.upload();
+    }
+    const data = payload => Response.json({ data: payload });
+    if (body.query.includes('account {')) return data({ account: { organizations: [{ id: 'org-1' }] } });
+    if (body.query.includes('channels(')) {
+      const channel = (id, name, overrides) => ({ id, name, service: 'tiktok', externalLink: null, isDisconnected: false, isLocked: false, ...overrides });
+      return data({ channels: [channel('tt-als', 'als20mx'), channel('tt-caido', 'caido', { isDisconnected: true }), channel('ig', 'otra', { service: 'instagram' })] });
+    }
+    if (body.query.includes('assets(')) {
+      return data({ assets: { edges: [{ node: { id: body.variables.ids[0], status: buffer.asset() } }] } });
+    }
+    if (body.query.includes('createPost(')) {
+      buffer.created.push(body.variables.input);
+      return buffer.create();
+    }
+    assert.match(body.query, /post\(input/);
+    return data({ post: buffer.post() });
+  };
+  const api = async (route, method = 'GET', body, status = 200) => {
+    const response = await indexMod.handleRequest(new Request(`https://worker.example.dev${route}`, {
+      method, headers: { ...authHeaders, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body)
+    }), bufferEnv, bufferFetch);
+    const payload = await response.json();
+    assert.equal(response.status, status, JSON.stringify(payload));
+    return payload;
+  };
+  await DB.prepare("UPDATE scheduled_posts SET status = 'cancelled'").run();
+  resetBuffer();
+
+  // Enlazar la cuenta
+  const { channels } = await api('/api/tiktok/channels');
+  assert.deepEqual(channels.map(item => [item.id, item.available]), [['tt-als', true], ['tt-caido', false]]);
+  await DB.prepare(
+    `INSERT INTO accounts (page_id, page_name, encrypted_token, token_iv, updated_at) VALUES ('page-b', 'Otra', 'x', 'x', 'x')`
+  ).run();
+  await api('/api/accounts/no-existe/tiktok', 'PUT', { channelId: 'tt-als' }, 404);
+  await api('/api/accounts/page-als/tiktok', 'PUT', { channelId: 'ig' }, 404);
+  await api('/api/accounts/page-als/tiktok', 'PUT', {}, 400);
+  await api('/api/accounts/page-als/tiktok', 'PUT', { channelId: 'tt-als' });
+  await api('/api/accounts/page-b/tiktok', 'PUT', { channelId: 'tt-als' }, 409);
+  const linkedAccount = async () => (await api('/api/accounts')).accounts.find(item => item.pageId === 'page-als');
+  assert.equal((await linkedAccount()).ttAutomatic, true);
+  assert.equal((await linkedAccount()).ttUsername, 'als20mx');
+  await api('/api/accounts/connect', 'POST', { userAccessToken: 'SHORT_TOKEN' });
+  assert.equal((await linkedAccount()).ttChannelId, 'tt-als', 'Sincronizar Meta conserva el enlace con TikTok');
+
+  let bufferClock = Date.UTC(2026, 11, 20, 18);
+  const advance = async (id, minutes = 1) => {
+    bufferClock += minutes * 60_000;
+    const cycle = await schedulerMod.runScheduledCycle(bufferEnv, { now: new Date(bufferClock), fetchImpl: bufferFetch });
+    return cycle.processed.find(item => item.id === id);
+  };
+  const scheduleTikTok = async (overrides = {}, status = 201) => {
+    const key = `uploads/${crypto.randomUUID()}.mp4`;
+    await MEDIA_BUCKET.put(key, media);
+    const payload = await api('/api/posts', 'POST', {
+      pageId: 'page-als', platforms: ['tt'], mediaType: 'reel', caption: 'Video automático',
+      mediaUrls: [`https://worker.example.dev/media/${encodeURIComponent(key)}?exp=1&sig=firma`],
+      r2Keys: [key], scheduledAt: '2026-12-20 10:00', ...overrides
+    }, status);
+    return { key, ...payload.post };
+  };
+
+  // Camino completo: importar → esperar → crear una sola vez → confirmar y limpiar R2.
+  resetBuffer({ upload: () => Response.json({ id: 'asset-1', status: 'processing' }, { status: 202 }), asset: () => 'processing' });
+  const automatic = await scheduleTikTok();
+  assert.equal((await advance(automatic.id)).ttStatus, 'processing');
+  assert.equal(buffer.uploads[0].metadata.filename, automatic.key.split('/').pop());
+  assert.equal(buffer.uploads[0].metadata.organizationId, 'org-1');
+  await advance(automatic.id);
+  assert.equal(buffer.created.length, 0);
+  await api(`/api/posts/${automatic.id}/tiktok-done`, 'POST', {}, 409);
+  await api(`/api/posts/${automatic.id}`, 'PATCH', { caption: 'Tarde' }, 409);
+  buffer.asset = () => 'ready';
+  buffer.post = () => ({ status: 'sending' });
+  await advance(automatic.id);
+  assert.deepEqual(buffer.created, [{
+    channelId: 'tt-als', text: 'Video automático', schedulingType: 'automatic', mode: 'shareNow', assets: [{ video: { id: 'asset-1' } }]
+  }]);
+  assert.equal((await advance(automatic.id)).status, 'processing');
+  assert(MEDIA_BUCKET.store.has(automatic.key));
+  buffer.post = () => ({ status: 'sent', externalLink: 'https://www.tiktok.com/@als20mx/video/1' });
+  const sent = await advance(automatic.id);
+  assert.equal(sent.status, 'published');
+  assert.equal(sent.ttPostUrl, 'https://www.tiktok.com/@als20mx/video/1');
+  assert(sent.ttPublishedAt);
+  assert.equal(buffer.uploads.length, 1);
+  assert.equal(buffer.created.length, 1);
+  assert.equal(MEDIA_BUCKET.store.has(automatic.key), false);
+
+  // Lo que Buffer no cubre sigue asistido y no contacta a Buffer.
+  resetBuffer();
+  const photo = await scheduleTikTok({ mediaType: 'image' });
+  assert.equal((await advance(photo.id)).ttStatus, 'ready');
+  assert.equal(buffer.uploads.length, 0);
+  await scheduleTikTok({ caption: 'x'.repeat(2201) }, 400);
+
+  // Una falla temporal al importar se reintenta; un rechazo entrega el video en modo asistido.
+  resetBuffer({ upload: () => Response.json({ error: 'espera' }, { status: 429 }) });
+  const throttled = await scheduleTikTok();
+  const waiting = await advance(throttled.id);
+  assert.equal(waiting.ttStatus, 'processing');
+  assert.match(waiting.ttError, /429/);
+  const expired = await advance(throttled.id, 21);
+  assert.equal(expired.ttStatus, 'ready');
+  assert.equal(expired.status, 'awaiting_manual');
+  assert(MEDIA_BUCKET.store.has(throttled.key), 'La entrega asistida conserva el archivo');
+
+  resetBuffer({ upload: () => Response.json({ error: 'buffer-secreta no puede leer' }, { status: 422 }) });
+  const unreadable = await scheduleTikTok();
+  const refused = await advance(unreadable.id);
+  assert.equal(refused.ttStatus, 'ready');
+  assert.match(refused.ttError, /422/);
+  assert.doesNotMatch(refused.ttError, /buffer-secreta/);
+
+  resetBuffer({ create: () => Response.json({ data: { createPost: { message: 'Límite diario' } } }) });
+  const rejected = await scheduleTikTok();
+  assert.match((await advance(rejected.id)).ttError, /Límite diario/);
+
+  resetBuffer({ post: () => ({ status: 'error', error: { message: 'Video muy corto' } }) });
+  const refusedByTikTok = await scheduleTikTok();
+  await advance(refusedByTikTok.id);
+  const tiktokError = await advance(refusedByTikTok.id);
+  assert.equal(tiktokError.ttStatus, 'ready');
+  assert.match(tiktokError.ttError, /Video muy corto/);
+
+  // Reintentar es explícito: publicar ahora o reprogramar no duplica un video entregado.
+  resetBuffer();
+  await api(`/api/posts/${refusedByTikTok.id}/publish-now`, 'POST');
+  await api(`/api/posts/${refusedByTikTok.id}`, 'PATCH', { approved: true, status: 'scheduled' });
+  assert.equal((await advance(refusedByTikTok.id)).ttStatus, 'ready');
+  assert.equal(buffer.uploads.length, 0);
+  await api(`/api/posts/${refusedByTikTok.id}`, 'PATCH', { approved: true, status: 'scheduled', retryTikTok: true });
+  await advance(refusedByTikTok.id);
+  assert.equal((await advance(refusedByTikTok.id)).status, 'published');
+  assert.equal(buffer.created.length, 1);
+
+  // retryTikTok no reenvía una red de Meta que falló.
+  resetBuffer({ upload: () => Response.json({}, { status: 422 }) });
+  const mixed = await scheduleTikTok({ platforms: ['fb', 'tt'] });
+  await advance(mixed.id);
+  await DB.prepare("UPDATE scheduled_posts SET status = 'awaiting_manual', fb_status = 'failed', fb_error = 'Meta' WHERE id = ?").bind(mixed.id).run();
+  const retriedMixed = (await api(`/api/posts/${mixed.id}`, 'PATCH', { approved: true, status: 'scheduled', retryTikTok: true })).post;
+  assert.deepEqual([retriedMixed.fbStatus, retriedMixed.fbError, retriedMixed.ttStatus], ['failed', 'Meta', 'pending']);
+  await api(`/api/posts/${mixed.id}`, 'DELETE');
+
+  // Un resultado ambiguo al crear el post nunca se repite.
+  for (const create of [
+    () => { throw new Error('conexión cerrada'); },
+    () => Response.json({}, { status: 502 }),
+    () => Response.json({ errors: [{ message: 'interno' }] })
+  ]) {
+    resetBuffer({ create });
+    const ambiguous = await scheduleTikTok();
+    const result = await advance(ambiguous.id);
+    assert.equal(result.ttStatus, 'ready');
+    assert.match(result.ttError, /Revisa el perfil de TikTok/);
+    await advance(ambiguous.id);
+    assert.equal(buffer.created.length, 1);
+  }
+
+  // Un límite de solicitudes al crear sí se reintenta, sin importar otra vez el video.
+  resetBuffer({ create: () => Response.json({}, { status: 429 }) });
+  const limited = await scheduleTikTok();
+  assert.equal((await advance(limited.id)).ttStatus, 'processing');
+  buffer.create = () => Response.json({ data: { createPost: { post: { id: 'buffer-post-2' } } } });
+  await advance(limited.id);
+  assert.equal((await advance(limited.id)).status, 'published');
+  assert.deepEqual([buffer.uploads.length, buffer.created.length], [1, 2]);
+
+  // El Worker se interrumpió después de enviar: el siguiente ciclo no crea otro post.
+  resetBuffer();
+  const interrupted = await scheduleTikTok();
+  await DB.prepare(
+    "UPDATE scheduled_posts SET tt_status = 'processing', tt_asset_id = 'asset-1', tt_started_at = ?, tt_submitted_at = ? WHERE id = ?"
+  ).bind(new Date(bufferClock).toISOString(), new Date(bufferClock).toISOString(), interrupted.id).run();
+  assert.match((await advance(interrupted.id)).ttError, /Revisa el perfil de TikTok/);
+  assert.equal(buffer.created.length, 0);
+
+  // Consultar un post ya enviado tolera fallas y termina por tiempo.
+  resetBuffer({ post: () => { throw new Error('sin red'); } });
+  const stuck = await scheduleTikTok();
+  await advance(stuck.id);
+  assert.equal((await advance(stuck.id)).ttStatus, 'processing');
+  const gaveUp = await advance(stuck.id, 61);
+  assert.equal(gaveUp.ttStatus, 'ready');
+  assert.match(gaveUp.ttError, /Revisa el perfil de TikTok/);
+  assert.equal((await api(`/api/posts/${stuck.id}/tiktok-done`, 'POST', {})).post.ttError, null);
+
+  // Desconectar vuelve al modo asistido.
+  await api('/api/accounts/page-als/tiktok', 'PUT', { channelId: null });
+  assert.equal((await linkedAccount()).ttAutomatic, false);
+  resetBuffer();
+  const assisted = await scheduleTikTok();
+  assert.equal((await advance(assisted.id)).ttStatus, 'ready');
+  assert.equal(buffer.uploads.length, 0);
+
+  console.log('Scheduler worker test OK: AES-GCM, R2 firmado y rangos HTTP, Facebook asíncrono, Instagram, TikTok asistido y automático, y limpieza.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;
