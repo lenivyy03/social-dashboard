@@ -1,4 +1,4 @@
-// Máquina de estados y lógica de cola para publicación programada en Facebook e Instagram.
+// Máquina de estados y lógica de cola para publicación programada en Facebook, Instagram y TikTok.
 
 import { decryptSecret } from './crypto.js';
 import {
@@ -7,6 +7,7 @@ import {
   createInstagramContainer,
   checkAndPublishInstagramContainer
 } from './meta.js';
+import { advanceTikTok, isTikTokAutomatic, supportsAutomaticTikTok, TIKTOK_CAPTION_LIMIT } from './buffer.js';
 
 export const VALID_PLATFORMS = ['fb', 'ig', 'tt'];
 export const VALID_MEDIA_TYPES = ['text', 'image', 'carousel', 'video', 'reel', 'story_image', 'story_video'];
@@ -109,6 +110,9 @@ export function validatePostPayload(payload, account) {
   if (platforms.includes('tt') && (mediaType === 'text' || !mediaUrls.length)) {
     throw new Error('TikTok requiere video, Reel, imagen o carrusel (no admite solo texto).');
   }
+  if (platforms.includes('tt') && account.tt_channel_id && supportsAutomaticTikTok(mediaType) && caption.length > TIKTOK_CAPTION_LIMIT) {
+    throw new Error(`TikTok admite hasta ${TIKTOK_CAPTION_LIMIT} caracteres de texto con video.`);
+  }
   if (mediaType === 'text' && !caption.trim()) {
     throw new Error('Una publicación de texto requiere caption.');
   }
@@ -173,6 +177,7 @@ export function hydratePostRow(row) {
     ttStatus: row.tt_status || 'skipped',
     ttPostUrl: row.tt_post_url || null,
     ttPublishedAt: row.tt_published_at || null,
+    ttError: row.tt_error || null,
     attempts: Number(row.attempts) || 0,
     lastAttemptAt: row.last_attempt_at?.startsWith(POLL_LEASE_PREFIX) ? null : (row.last_attempt_at || null),
     publishedAt: row.published_at || null,
@@ -230,7 +235,8 @@ async function processClaimedPost(row, env, options, lease) {
   const post = hydratePostRow(row);
 
   const needsMeta = isMetaActive(post.fbStatus) || isMetaActive(post.igStatus);
-  const account = needsMeta
+  const needsTikTok = isMetaActive(post.ttStatus);
+  const account = needsMeta || needsTikTok
     ? await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(post.pageId).first()
     : null;
   let token = null;
@@ -252,7 +258,15 @@ async function processClaimedPost(row, env, options, lease) {
   let igChildIds = row.ig_child_ids || null;
   let igMediaId = post.igMediaId;
   let igError = post.igError;
-  let ttStatus = post.ttStatus || 'skipped';
+  let tiktok = {
+    status: post.ttStatus,
+    assetId: row.tt_asset_id || null,
+    remoteId: row.tt_remote_id || null,
+    startedAt: row.tt_started_at || null,
+    submittedAt: row.tt_submitted_at || null,
+    error: post.ttError,
+    postUrl: post.ttPostUrl
+  };
   const attempts = post.attempts + 1;
 
   // 1) Facebook
@@ -336,25 +350,50 @@ async function processClaimedPost(row, env, options, lease) {
     }
   }
 
-  // 3) TikTok (entrega asistida: queda listo para descargar y publicar en TikTok Studio / móvil)
-  if (ttStatus === 'pending') {
-    ttStatus = 'ready';
+  // 3) TikTok: automático si la cuenta está conectada a Buffer y es video; si no, o si falla,
+  // queda listo para descargar y publicar en TikTok Studio / móvil.
+  if (needsTikTok) {
+    const automatic = isTikTokAutomatic(account, env) && supportsAutomaticTikTok(post.mediaType);
+    if (automatic) {
+      tiktok = await advanceTikTok(tiktok, {
+        account, post, env, fetchImpl, now: options.now || new Date(),
+        checkpoint: async state => {
+          const marked = await env.DB.prepare(
+            `UPDATE scheduled_posts SET tt_status = 'processing', tt_asset_id = ?, tt_started_at = ?, tt_submitted_at = ?
+             WHERE id = ? AND last_attempt_at = ?`
+          ).bind(state.assetId, state.startedAt, state.submittedAt, post.id, lease).run();
+          if (!marked.meta.changes) throw new Error('La publicación cambió antes de enviarla a TikTok.');
+        }
+      });
+      if (tiktok.error) {
+        tiktok.error = tiktok.error.replaceAll(env.BUFFER_API_KEY, '[oculto]');
+        for (const url of post.mediaUrls) tiktok.error = tiktok.error.replaceAll(url, '[URL del archivo]');
+      }
+    } else {
+      tiktok = {
+        ...tiktok, status: 'ready',
+        error: tiktok.submittedAt ? 'TikTok se desconectó durante el envío. Revisa el perfil antes de subir el video.' : null
+      };
+    }
   }
+  const ttPublishedAt = needsTikTok && tiktok.status === 'published' ? nowIso : post.ttPublishedAt;
 
-  const nextStatus = computeOverallStatus(fbStatus, igStatus, ttStatus);
+  const nextStatus = computeOverallStatus(fbStatus, igStatus, tiktok.status);
   const publishedAt = nextStatus === 'published' ? nowIso : post.publishedAt;
 
   const saved = await env.DB.prepare(
     `UPDATE scheduled_posts
      SET status = ?, fb_status = ?, fb_post_id = ?, fb_error = ?,
          ig_status = ?, ig_container_id = ?, ig_child_ids = ?, ig_media_id = ?, ig_error = ?,
-         tt_status = ?,
+         tt_status = ?, tt_error = ?, tt_asset_id = ?, tt_remote_id = ?, tt_started_at = ?, tt_submitted_at = ?,
+         tt_post_url = ?, tt_published_at = ?,
          attempts = ?, last_attempt_at = ?, published_at = ?, updated_at = ?
      WHERE id = ? AND last_attempt_at = ?`
   ).bind(
     nextStatus, fbStatus, fbPostId, fbError,
     igStatus, igContainerId, igChildIds, igMediaId, igError,
-    ttStatus,
+    tiktok.status, tiktok.error, tiktok.assetId, tiktok.remoteId, tiktok.startedAt, tiktok.submittedAt,
+    tiktok.postUrl, ttPublishedAt,
     attempts, nowIso, publishedAt, nowIso, post.id, lease
   ).run();
 
@@ -367,7 +406,7 @@ async function processClaimedPost(row, env, options, lease) {
 
 /**
  * Ejecuta un ciclo del Cron: busca publicaciones aprobadas cuya hora ya llegó
- * o que siguen esperando procesamiento en Meta.
+ * o que siguen esperando procesamiento en Meta o TikTok.
  */
 export async function runScheduledCycle(env, options = {}) {
   const now = options.now || new Date();

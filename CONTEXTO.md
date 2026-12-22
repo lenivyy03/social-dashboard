@@ -1,8 +1,8 @@
 # Social Dashboard — Estado e historial del proyecto
 
-Última actualización: **12 de diciembre de 2026**.
-Base revisada: rama `feature/tiktok-analytics-assisted`, con la importación local de
-TikTok Studio y el Programador de Facebook, Instagram y TikTok asistido (Opción B).
+Última actualización: **22 de diciembre de 2026**.
+Base revisada: rama `feature/tiktok-buffer`, con la publicación automática de videos en
+TikTok mediante Buffer dentro del Programador.
 
 Este archivo reúne el trabajo implementado, las decisiones que deben conservarse y los
 pendientes conocidos para retomar el proyecto en otro chat, equipo o agente. El resumen
@@ -55,7 +55,7 @@ es `v25.0`; esto describe el repositorio, no verifica cuál sea la versión más
 | `assets/js/reports.js` | Reporte de texto v5 y exportación Excel. |
 | `assets/js/laboratory.js` | Buyer personas, borradores, resultados y maduración de publicaciones. |
 | `assets/js/scheduler.js` | Configuración, sincronización, formulario y cola del Programador. |
-| `publisher/worker/` | API HTTP, D1, R2, Cron y publicación en Meta. |
+| `publisher/worker/` | API HTTP, D1, R2, Cron y publicación en Meta y TikTok (Buffer). |
 | `publisher/mcp/server.mjs` | Servidor MCP de publicación para clientes de IA, sin dependencias. |
 | `assets/js/app.js` | Inicio, navegación, filtros, token y carga de periodos. |
 | `terms.html` / `privacy.html` | Términos y política de privacidad. |
@@ -163,7 +163,7 @@ una decisión explícita sobre la arquitectura.
 - Las actualizaciones asíncronas del histórico comprueban cuenta y elemento activo
   antes de escribir en la interfaz para evitar resultados de una vista anterior.
 
-### Programador de Facebook, Instagram y TikTok asistido
+### Programador de Facebook, Instagram y TikTok
 
 - La pestaña **📅 Programador** funciona por página con un Worker opcional que también
   atiende al MCP (`social_publisher`). La cola y los tokens de página cifrados con AES-GCM
@@ -177,14 +177,23 @@ una decisión explícita sobre la arquitectura.
   Con autopublicación se agenda para el Cron. Al desactivarla, queda en borrador hasta
   aprobarla. Para la media admite archivos de hasta **300 MB** (subida directa ≤50 MB y
   subida multiparte por bloques de 25 MB para archivos >50 MB) o URLs públicas HTTPS.
-- **TikTok (modo asistido — Opción B):** al seleccionar **TikTok (asistido)** (`platforms`
-  con `"tt"`), Facebook e Instagram se autopublican por Cron mientras TikTok pasa a estado
-  `awaiting_manual` (`ttStatus: "ready"`). La tarjeta muestra una barra de entrega asistida
-  (PC y celular) con **⬇ Descargar archivo** (`?download=1`), **📋 Copiar caption**,
-  **↗ Abrir TikTok Studio** y **✓ Marcar publicado en TikTok** (`POST /api/posts/:id/tiktok-done`
-  o herramienta MCP `mark_tiktok_published`). Si TikTok se marca publicado antes de la hora
-  de Facebook/Instagram, Meta conserva su horario original y el archivo R2 no se borra hasta
-  que todas las redes concluyan.
+- **TikTok automático (Buffer):** los formatos Video y Reel se publican solos si la página
+  tiene una cuenta de TikTok enlazada con **Conectar TikTok automático**. El Cron importa
+  el video en Buffer desde el enlace firmado de R2, crea el post con publicación inmediata
+  y consulta el resultado cada minuto hasta guardar el enlace de TikTok. El código está en
+  `publisher/worker/src/buffer.js`; `accounts.tt_provider` permite agregar otro proveedor.
+  Los tiempos máximos son 20 minutos para importar y 60 para confirmar la publicación.
+- **TikTok asistido:** se usa con imágenes, carruseles, cuentas sin enlazar y cuando falla
+  el envío automático (la tarjeta muestra el motivo en `ttError`). La pieza pasa a
+  `awaiting_manual` (`ttStatus: "ready"`) y ofrece **⬇ Descargar archivo**,
+  **📋 Copiar caption**, **↗ Abrir TikTok Studio** y **✓ Marcar publicado en TikTok**
+  (`POST /api/posts/:id/tiktok-done` o `mark_tiktok_published`). Si TikTok termina antes
+  que Facebook/Instagram, Meta conserva su horario y el archivo R2 no se borra hasta que
+  todas las redes concluyan.
+- **Sin duplicados en TikTok:** el Worker guarda `tt_submitted_at` antes de crear el post.
+  Si el resultado queda incierto, entrega la pieza en modo asistido con un aviso para
+  revisar el perfil y no la crea otra vez. Una pieza `ready` solo se reenvía con
+  **Publicar en TikTok automáticamente** (`retryTikTok: true`), que no toca Meta.
 - La cola se filtra por estado (incluyendo **Listo para TikTok**) y muestra el origen
   (IA o Dashboard), los destinos, sus estados y errores. Se puede publicar de inmediato,
   aprobar, reintentar, marcar TikTok publicado o cancelar según el estado. La navegación
@@ -236,6 +245,10 @@ una decisión explícita sobre la arquitectura.
 - **Métricas:** consultar primero el diagnóstico. Antes de cambiar nombres o tratar
   depreciaciones, verificar documentación oficial vigente en la web. Las fechas y
   advertencias ya registradas están en `AGENTS.md` y no se han vuelto a validar aquí.
+- **TikTok sin costo:** usar Buffer Free (3 cuentas, 10 posts programados por cuenta; el
+  Worker publica al momento y no ocupa esa cola). Cuentas elegidas: Botas San Felipe, ALS
+  y Dra. Laura. El Parián sigue en modo asistido. No crear más cuentas gratuitas de Buffer
+  para rebasar el límite.
 - **Datos privados:** el Programador guarda sus credenciales de conexión en el navegador
   y envía el token de Meta al Worker al sincronizar. Los tokens de página quedan cifrados
   en D1. Nunca incluir credenciales reales en código, documentación, pruebas ni Git.
@@ -259,6 +272,7 @@ una decisión explícita sobre la arquitectura.
 | 1 dic 2026 | Interfaz del Programador, pruebas de UI y actualización de términos y privacidad. | `802b3d1` (PR #3) |
 | 2 dic 2026 | Subida multiparte R2 hasta 300 MB, despliegue real en Cloudflare (D1 + R2 + Worker + 6 cuentas), MCP global y skill `social-publisher`. | `56f11a2` (PR #4), `4909fa2` |
 | 2 dic 2026 | Importador local de TikTok Studio (CSV/XLSX) y entrega asistida de TikTok (Opción B) en Worker, MCP y Programador. | `7ba11c1` y rama `feature/tiktok-analytics-assisted` |
+| 22 dic 2026 | Publicación automática de videos en TikTok mediante Buffer en Worker, MCP y Programador; migración D1 003 y avisos legales. | rama `feature/tiktok-buffer` |
 
 ## Verificación y cobertura existente
 
@@ -279,9 +293,9 @@ Hay 17 scripts de regresión ejecutables con Node.js:
 | `tests/laboratory-rules.js` | Objetivos y disponibilidad del benchmark. |
 | `tests/snapshot-maturation.js` | Ventanas, variaciones, muestras y actualizaciones asíncronas. |
 | `tests/bugfixes-regression.js` | Respaldos, piezas combinadas, reportes y paginación. |
-| `tests/scheduler-worker.js` | API, R2 multiparte y rangos HTTP, Reel y video FB asíncronos, concurrencia, limpieza junto con IG y TikTok asistido. |
-| `tests/scheduler-mcp.js` | Las 7 herramientas del MCP, contrato con el Worker y optimización faststart con recuperación ante fallas. |
-| `tests/scheduler-ui.js` | Configuración local, exclusión del respaldo, sincronización, subida, cola, barra asistida TikTok, acciones y carreras. |
+| `tests/scheduler-worker.js` | API, R2 multiparte y rangos HTTP, Reel y video FB asíncronos, concurrencia, limpieza junto con IG, TikTok asistido y envío a TikTok con Buffer (fallas, límites y duplicados). |
+| `tests/scheduler-mcp.js` | Las 9 herramientas del MCP, contrato con el Worker y optimización faststart con recuperación ante fallas. |
+| `tests/scheduler-ui.js` | Configuración local, exclusión del respaldo, sincronización, subida, cola, TikTok asistido y automático, acciones y carreras. |
 | `tests/tiktok-import.js` | Importación CSV/XLSX de TikTok Studio, respaldo v2, filtros, vistas y Excel de 4/5 hojas. |
 
 `README.md` contiene el comando completo de verificación, incluida la descarga temporal
@@ -334,15 +348,27 @@ video en Facebook e Instagram con respuestas simuladas de Meta. Se desplegó el 
 `902b8bfa-8974-4173-aecb-6b6700caf1e8` y se comprobó en producción la validación de ambos
 formatos. Queda pendiente observar una historia real completada por Meta.
 
+El 22 de diciembre de 2026 pasaron los 17 scripts con la publicación automática en TikTok.
+La migración 003 aplicada sobre el esquema anterior produce las mismas columnas que
+`schema.sql`. Contra la API real de Buffer se comprobaron la lista de cuentas, la importación
+de un clip de prueba desde un enlace firmado del Worker y la validación de las consultas,
+sin publicar. Antes se publicaron 15 videos de la Dra. Laura con esa API mediante un script.
+
+Ese mismo día se aplicó la migración 003 en D1, se configuró `BUFFER_API_KEY`, se desplegó
+el Worker `1373a875-885f-4786-a2ab-6b81430d0e9e` y se enlazaron Botas San Felipe, ALS y
+Dra. Laura. El primer reel enviado desde la cola fue el de texanas de Botas: quedó
+publicado en unos 80 segundos con su enlace guardado.
+
 ## Pendientes y límites conocidos
 
+- **TikTok automático:** los carruseles y las imágenes siguen asistidos.
 - **Marketing API:** integración de gasto y entrega aún pendiente. Requiere `ads_read`,
   acceso a `act_<id>` y, cuando exista, `effective_object_story_id` del creativo para
   enlazarlo con Facebook. El marcado de pagado sigue siendo manual.
 - **TikTok:** analítica implementada por importación local CSV/XLSX de TikTok Studio
   (probada con `Overview.csv` real de TikTok Studio con fechas sin año tipo
   `24 de noviembre` y columnas `Profile Views`/`Likes`/`Comments`/`Shares`) y
-  publicación implementada en modo asistido (Opción B) para PC y celular. Se decidió no
+  publicación automática de videos mediante Buffer, con respaldo asistido. Se decidió no
   depender de la auditoría Direct Post de TikTok (que rechaza herramientas internas de
   agencia). Queda por validar con un `Content.csv` real de TikTok Studio cuando exista.
 - **Histórico:** no se reconstruyen capturas de 24/72 horas pasadas; la maduración depende

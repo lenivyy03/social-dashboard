@@ -1,7 +1,8 @@
-// Cloudflare Worker — Social Dashboard Publisher (Facebook + Instagram)
+// Cloudflare Worker — Social Dashboard Publisher (Facebook + Instagram + TikTok)
 
 import { encryptSecret, signMediaKey, verifyMediaSignature, timingSafeEqual } from './crypto.js';
 import { exchangeForLongLivedPageTokens } from './meta.js';
+import { listTikTokChannels, isTikTokAutomatic } from './buffer.js';
 import { legalPages } from './legal-pages.js';
 import {
   validatePostPayload,
@@ -312,6 +313,33 @@ async function handleConnectAccounts(request, env, fetchImpl) {
   return json({ connected, count: connected.length }, 200, env, request);
 }
 
+// Relaciona una página con su cuenta de TikTok en Buffer, o la desconecta con channelId: null.
+async function handleConnectTikTok(request, env, pageId, fetchImpl) {
+  const { channelId } = await request.json();
+  if (channelId === undefined) return json({ error: 'Envía channelId, o null para desconectar.' }, 400, env, request);
+  const account = await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(pageId).first();
+  if (!account) return json({ error: `La cuenta ${pageId} no está conectada en el Worker.` }, 404, env, request);
+
+  let channel = null;
+  if (channelId !== null) {
+    channel = (await listTikTokChannels(env, fetchImpl)).find(item => item.id === String(channelId));
+    if (!channel) return json({ error: 'Esa cuenta de TikTok no está conectada en Buffer.' }, 404, env, request);
+    const owner = await env.DB.prepare('SELECT page_name FROM accounts WHERE tt_channel_id = ? AND page_id <> ?')
+      .bind(channel.id, pageId).first();
+    if (owner) {
+      return json({ error: `@${channel.username} ya está conectada con "${owner.page_name}". Desconéctala ahí primero.` }, 409, env, request);
+    }
+  }
+  await env.DB.prepare(
+    `UPDATE accounts SET tt_provider = ?, tt_channel_id = ?, tt_organization_id = ?, tt_username = ?, updated_at = ?
+     WHERE page_id = ?`
+  ).bind(
+    channel ? 'buffer' : null, channel?.id ?? null, channel?.organizationId ?? null, channel?.username ?? null,
+    new Date().toISOString(), pageId
+  ).run();
+  return json({ pageId, ttChannelId: channel?.id ?? null, ttUsername: channel?.username ?? null }, 200, env, request);
+}
+
 async function handleCreatePost(request, env) {
   const body = await request.json();
   if (!body?.pageId) return json({ error: 'Falta pageId.' }, 400, env, request);
@@ -350,8 +378,8 @@ async function handleUpdatePost(request, env, postId) {
   if (existing.status === 'published') {
     return json({ error: 'No se puede modificar una publicación ya publicada.' }, 409, env, request);
   }
-  if (hasActivePollLease(existing) || existing.fb_status === 'processing' || existing.ig_status === 'processing') {
-    return json({ error: 'Espera a que termine el procesamiento de Meta antes de editar la publicación.' }, 409, env, request);
+  if (hasActivePollLease(existing) || existing.fb_status === 'processing' || existing.ig_status === 'processing' || existing.tt_status === 'processing') {
+    return json({ error: 'Espera a que termine el envío en curso antes de editar la publicación.' }, 409, env, request);
   }
   const account = await env.DB.prepare('SELECT * FROM accounts WHERE page_id = ?').bind(existing.page_id).first();
   const current = hydratePostRow(existing);
@@ -391,9 +419,14 @@ async function handleUpdatePost(request, env, postId) {
   let attempts = current.attempts;
 
   if (nextStatus === 'scheduled' && ['failed', 'partial', 'cancelled', 'draft', 'awaiting_manual'].includes(current.status)) {
-    fbStatus = nextPlatforms.includes('fb') ? (current.fbStatus === 'published' ? 'published' : 'pending') : 'skipped';
-    igStatus = nextPlatforms.includes('ig') ? (current.igStatus === 'published' ? 'published' : 'pending') : 'skipped';
-    ttStatus = nextPlatforms.includes('tt') ? (current.ttStatus === 'published' ? 'published' : 'pending') : 'skipped';
+    // retryTikTok envía solo TikTok: conserva los errores de Meta para reintentarlos aparte.
+    const retryTikTok = body.retryTikTok === true;
+    const nextMetaStatus = status => status === 'published' || (retryTikTok && status === 'failed') ? status : 'pending';
+    fbStatus = nextPlatforms.includes('fb') ? nextMetaStatus(current.fbStatus) : 'skipped';
+    igStatus = nextPlatforms.includes('ig') ? nextMetaStatus(current.igStatus) : 'skipped';
+    // Una entrega lista pudo subirse a mano: solo se envía de nuevo si se pide de forma explícita.
+    if (!nextPlatforms.includes('tt')) ttStatus = 'skipped';
+    else if (ttStatus !== 'published' && (ttStatus !== 'ready' || retryTikTok)) ttStatus = 'pending';
     if (igStatus === 'pending') { igError = null; igContainerId = null; }
     attempts = 0;
   } else {
@@ -405,6 +438,8 @@ async function handleUpdatePost(request, env, postId) {
     else if (ttStatus === 'skipped') ttStatus = 'pending';
   }
   if (fbStatus === 'pending') { fbError = null; fbPostId = null; }
+  // Un envío nuevo a TikTok empieza sin el video ni el post remoto del intento anterior.
+  const tiktok = ttStatus === 'pending' ? {} : existing;
 
   const nowIso = new Date().toISOString();
   const saved = await env.DB.prepare(
@@ -412,13 +447,16 @@ async function handleUpdatePost(request, env, postId) {
      SET platforms = ?, media_type = ?, caption = ?, media_urls = ?, r2_keys = ?,
          scheduled_at = ?, timezone = ?, auto_publish = ?, approved = ?, status = ?,
          fb_status = ?, fb_post_id = ?, fb_error = ?, ig_status = ?, ig_container_id = ?, ig_error = ?,
-         tt_status = ?, attempts = ?, updated_at = ?
+         tt_status = ?, tt_error = ?, tt_asset_id = ?, tt_remote_id = ?, tt_started_at = ?, tt_submitted_at = ?,
+         attempts = ?, updated_at = ?
      WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
   ).bind(
     JSON.stringify(nextPlatforms), nextMediaType, nextCaption, JSON.stringify(nextMediaUrls),
     JSON.stringify(nextR2Keys), nextScheduledAt, nextTimezone, nextAutoPublish ? 1 : 0,
     nextApproved ? 1 : 0, nextStatus, fbStatus, fbPostId, fbError, igStatus, igContainerId, igError,
-    ttStatus, attempts, nowIso, postId, existing.last_attempt_at, existing.updated_at
+    ttStatus, tiktok.tt_error ?? null, tiktok.tt_asset_id ?? null, tiktok.tt_remote_id ?? null,
+    tiktok.tt_started_at ?? null, tiktok.tt_submitted_at ?? null,
+    attempts, nowIso, postId, existing.last_attempt_at, existing.updated_at
   ).run();
   if (!saved.meta.changes) return postChanged(env, request);
 
@@ -456,8 +494,8 @@ async function handleDeletePost(request, env, postId) {
     ).bind(nowIso, postId, existing.last_attempt_at, existing.updated_at).run();
   }
   if (!saved.meta.changes) return postChanged(env, request);
-  // Cancel future work immediately, but leave media already in Meta's hands to R2 lifecycle expiry.
-  if (current.fbStatus !== 'processing' && current.igStatus !== 'processing') {
+  // Cancel future work immediately, but leave media already being fetched by a network to R2 lifecycle expiry.
+  if (current.fbStatus !== 'processing' && current.igStatus !== 'processing' && current.ttStatus !== 'processing') {
     await cleanupMediaKeys(env, current.r2Keys);
   }
   return json({ ok: true, id: postId, deleted: hard, status: hard ? 'deleted' : 'cancelled' }, 200, env, request);
@@ -504,7 +542,8 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
   try {
     if (pathname === '/api/accounts' && request.method === 'GET') {
       const { results } = await env.DB.prepare(
-        `SELECT page_id, page_name, ig_user_id, ig_username, token_type, default_auto_publish, updated_at
+        `SELECT page_id, page_name, ig_user_id, ig_username, token_type, default_auto_publish,
+                tt_provider, tt_channel_id, tt_organization_id, tt_username, updated_at
          FROM accounts ORDER BY page_name ASC`
       ).all();
       const accounts = (results || []).map(row => ({
@@ -514,6 +553,9 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
         igUsername: row.ig_username || null,
         tokenType: row.token_type,
         defaultAutoPublish: Boolean(row.default_auto_publish),
+        ttChannelId: row.tt_channel_id || null,
+        ttUsername: row.tt_username || null,
+        ttAutomatic: isTikTokAutomatic(row, env),
         updatedAt: row.updated_at
       }));
       return json({ accounts }, 200, env, request);
@@ -521,6 +563,15 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
 
     if (pathname === '/api/accounts/connect' && request.method === 'POST') {
       return await handleConnectAccounts(request, env, fetchImpl);
+    }
+
+    if (pathname === '/api/tiktok/channels' && request.method === 'GET') {
+      return json({ channels: await listTikTokChannels(env, fetchImpl) }, 200, env, request);
+    }
+
+    const tiktokAccount = pathname.match(/^\/api\/accounts\/([^/]+)\/tiktok$/);
+    if (tiktokAccount && request.method === 'PUT') {
+      return await handleConnectTikTok(request, env, decodeURIComponent(tiktokAccount[1]), fetchImpl);
     }
 
     const delAccount = pathname.match(/^\/api\/accounts\/([^/]+)$/);
@@ -582,6 +633,9 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
         return json({ error: 'No se puede completar una publicación cancelada.' }, 409, env, request);
       }
       if (hasActivePollLease(existing)) return postChanged(env, request);
+      if (current.ttStatus === 'processing') {
+        return json({ error: 'TikTok se está publicando automáticamente. Espera el resultado.' }, 409, env, request);
+      }
       const body = await request.json().catch(() => ({}));
       const postUrl = body?.postUrl ? String(body.postUrl).trim() : current.ttPostUrl;
       if (postUrl && !/^https:\/\/.+/i.test(postUrl)) {
@@ -595,7 +649,7 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
       const publishedAt = nextStatus === 'published' ? (current.publishedAt || nowIso) : current.publishedAt;
       const saved = await env.DB.prepare(
         `UPDATE scheduled_posts
-         SET status = ?, tt_status = 'published', tt_post_url = ?, tt_published_at = ?,
+         SET status = ?, tt_status = 'published', tt_error = NULL, tt_post_url = ?, tt_published_at = ?,
              published_at = ?, updated_at = ?
          WHERE id = ? AND last_attempt_at IS ? AND updated_at = ?`
       ).bind(nextStatus, postUrl || null, nowIso, publishedAt, nowIso, postId, existing.last_attempt_at, existing.updated_at).run();

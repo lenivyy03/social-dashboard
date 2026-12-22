@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Servidor MCP (stdio JSON-RPC 2.0) sin dependencias externas para programar y publicar
-// en Facebook e Instagram a través del Cloudflare Worker de Social Dashboard.
+// en Facebook, Instagram y TikTok a través del Cloudflare Worker de Social Dashboard.
 //
 // Variables de entorno requeridas:
 //   PUBLISHER_API_URL          Ej. https://social-dashboard-publisher.tu-subdominio.workers.dev
@@ -50,7 +50,7 @@ const PROTOCOL_VERSION = '2024-11-05';
 export const TOOLS = [
   {
     name: 'list_accounts',
-    description: 'Lista las cuentas de Facebook e Instagram conectadas en el programador de Cloudflare.',
+    description: 'Lista las cuentas conectadas en el programador de Cloudflare. ttAutomatic indica si sus videos se publican solos en TikTok; ttUsername es la cuenta de TikTok enlazada.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -59,7 +59,7 @@ export const TOOLS = [
   },
   {
     name: 'schedule_post',
-    description: 'Programa una publicación para Facebook, Instagram y/o TikTok (asistido) en cualquier fecha y hora. Si se pasan archivos locales (localFiles), los sube automáticamente a Cloudflare R2 antes de agendar. Facebook e Instagram se autopublican solos; TikTok queda listo con enlace descargable para publicar en TikTok Studio o móvil.',
+    description: 'Programa una publicación para Facebook, Instagram y/o TikTok en cualquier fecha y hora. Si se pasan archivos locales (localFiles), los sube automáticamente a Cloudflare R2 antes de agendar. Facebook e Instagram se autopublican. TikTok también se autopublica con formato video o reel cuando la cuenta tiene ttAutomatic en list_accounts; con imágenes, carruseles u otras cuentas queda listo con enlace descargable para publicar a mano.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -67,7 +67,7 @@ export const TOOLS = [
         platforms: {
           type: 'array',
           items: { type: 'string', enum: ['fb', 'ig', 'tt'] },
-          description: 'Redes destino: combinaciones de "fb", "ig" y "tt" (TikTok asistido).'
+          description: 'Redes destino: combinaciones de "fb", "ig" y "tt" (TikTok).'
         },
         mediaType: {
           type: 'string',
@@ -128,6 +128,10 @@ export const TOOLS = [
         timezone: { type: 'string' },
         platforms: { type: 'array', items: { type: 'string', enum: ['fb', 'ig', 'tt'] } },
         approved: { type: 'boolean' },
+        retryTikTok: {
+          type: 'boolean',
+          description: 'true, con approved: true y status: "scheduled", envía a TikTok un video en estado ready. Confirma antes que no se haya subido a mano para no duplicarlo.'
+        },
         status: { type: 'string', enum: ['draft', 'scheduled'] }
       },
       required: ['postId'],
@@ -149,13 +153,31 @@ export const TOOLS = [
   },
   {
     name: 'publish_post_now',
-    description: 'Dispara de inmediato la publicación o el siguiente paso de procesamiento en Facebook e Instagram.',
+    description: 'Dispara de inmediato la publicación o el siguiente paso de procesamiento en Facebook, Instagram y TikTok automático.',
     inputSchema: {
       type: 'object',
       properties: {
         postId: { type: 'string', description: 'ID de la publicación a publicar ahora.' }
       },
       required: ['postId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'list_tiktok_channels',
+    description: 'Lista las cuentas de TikTok conectadas en Buffer que se pueden enlazar con una página.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'connect_tiktok_channel',
+    description: 'Enlaza una página con su cuenta de TikTok en Buffer para publicar videos automáticamente, o la desconecta.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pageId: { type: 'string', description: 'ID de la página de Facebook del cliente.' },
+        channelId: { type: ['string', 'null'], description: 'ID de list_tiktok_channels, o null para volver al modo asistido.' }
+      },
+      required: ['pageId', 'channelId'],
       additionalProperties: false
     }
   },
@@ -406,6 +428,18 @@ export function createPublisherClient(config = {}) {
     if (name === 'publish_post_now') {
       if (!args.postId) throw new Error('Falta postId.');
       return request(`/api/posts/${encodeURIComponent(args.postId)}/publish-now`, { method: 'POST' });
+    }
+    if (name === 'list_tiktok_channels') {
+      return request('/api/tiktok/channels', { method: 'GET' });
+    }
+    if (name === 'connect_tiktok_channel') {
+      if (!args.pageId) throw new Error('Falta pageId.');
+      if (args.channelId === undefined) throw new Error('Falta channelId (o null para desconectar).');
+      return request(`/api/accounts/${encodeURIComponent(args.pageId)}/tiktok`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channelId: args.channelId })
+      });
     }
     if (name === 'mark_tiktok_published') {
       if (!args.postId) throw new Error('Falta postId.');
